@@ -289,11 +289,11 @@ private:
 // Thirty-seven Rampaging Worgen hold the square once Lockdown! is turned in, and what
 // each does is fixed to its spawn point. Thirty-two come in from above, on twenty-one
 // spawn points (eleven of them carry two rows): nineteen on the roofs and two on the
-// ground behind the east row of houses. Each runs a fixed route to its jump-off point
-// as one bounding spline - 16 yd/s (one at its run speed of 8) with a parabola over
-// the whole route, since most routes cross a gap or drop down a roof on the way -
-// pauses 2.5 s on the edge and leaps to a fixed landing at 16 yd/s with a 5 yd apex
-// (a few short hops arc 3 yd). Three land on a ledge and hop to the ground 3 s later.
+// ground behind the east row of houses. Each runs its ridge nodes at 16 yd/s (one at
+// its run speed of 8) and leaps the last segment of the route on a parabola - that
+// segment crosses a gap or drops down the roof - straight into a 2.5 s pause on the
+// edge, then leaps to a fixed landing at 16 yd/s with a 5 yd apex (a few short hops
+// arc 3 yd). Three land on a ledge and hop to the ground 3 s later.
 // One route's two leaps go at run speed under full gravity, which puts their apexes
 // at 70 and 34 yd; that is what the pair looks like.
 // On the ground a worgen is the plain fighter: aggressive, attacks the nearest
@@ -303,7 +303,10 @@ private:
 // when hit. One prowls a flat roof at (-1497, 1451) and never comes down. A worgen
 // whose spawn is in none of the tables is simply the plain fighter.
 //
-// The route and the leaps go out as raw splines: there is no ground path from a roof.
+// The ridge run and the leaps go out as raw splines: there is no ground path from a
+// roof. The run is a plain linear path and each leap a two-point parabola, the two
+// spline shapes the client is known to take; a smooth spline with a parabola on it
+// is not one of them.
 // They run under the idle generator, so the spawn rows are MovementType 0 and the
 // script starts the wander itself once the worgen is down. Reset() fires on every
 // evade, so the route is keyed on the spawn instead: the constructor for the grid
@@ -331,8 +334,7 @@ struct RampagingWorgenRoute
     Position spawn;
     Movement::PointsArray nodes;    // node 1 is the spawn point, the last is the jump-off
     float speed;
-    float amplitude;                // parabola over the route, from this fraction of it
-    float start;
+    float amplitude;                // apex of the leap along the last segment
     RampagingWorgenLeap jump;
     RampagingWorgenLeap hop;        // speed 0 when the jump lands on the ground
 };
@@ -342,147 +344,147 @@ RampagingWorgenRoute const rampagingWorgenRoutes[] =
     {
         { -1594.668f, 1336.297f, 60.990f, 6.237f },
         { { -1594.668f, 1336.297f, 60.990f }, { -1583.484f, 1335.781f, 62.997f }, { -1573.226f, 1333.057f, 58.871f } },
-        16.0f, 3.00f, 0.500f,
+        16.0f, 3.00f,
         { { -1539.020f, 1335.850f, 35.556f }, 16.0f, 5.00f },
         { }
     },
     {
         { -1583.057f, 1333.057f, 63.347f, 1.494f },
         { { -1583.057f, 1333.057f, 63.347f }, { -1582.349f, 1342.276f, 71.650f }, { -1571.002f, 1351.120f, 61.180f } },
-        16.0f, 2.99f, 0.411f,
+        16.0f, 2.99f,
         { { -1564.100f, 1361.270f, 35.567f }, 16.0f, 5.00f },
         { }
     },
     {
         { -1582.484f, 1344.292f, 71.547f, 4.692f },
         { { -1582.484f, 1344.292f, 71.547f }, { -1582.554f, 1340.887f, 71.793f }, { -1573.484f, 1333.042f, 58.794f } },
-        16.0f, 4.00f, 0.162f,
+        16.0f, 4.00f,
         { { -1535.170f, 1332.430f, 35.556f }, 16.0f, 5.00f },
         { }
     },
     {
         { -1576.019f, 1377.854f, 71.787f, 6.259f },
         { { -1576.019f, 1377.854f, 71.787f }, { -1560.151f, 1377.470f, 73.246f }, { -1528.896f, 1381.031f, 58.566f } },
-        16.0f, 5.00f, 0.315f,
+        16.0f, 5.00f,
         { { -1508.870f, 1395.770f, 35.556f }, 16.0f, 5.00f },
         { }
     },
     {
         { -1572.330f, 1441.460f, 71.896f, 4.858f },
         { { -1572.330f, 1441.460f, 71.896f }, { -1571.880f, 1438.396f, 71.566f }, { -1560.042f, 1433.979f, 69.055f } },
-        16.0f, 4.00f, 0.195f,
+        16.0f, 4.00f,
         { { -1538.950f, 1427.150f, 35.556f }, 16.0f, 5.00f },
         { }
     },
     {
         { -1571.531f, 1409.302f, 71.550f, 0.061f },
         { { -1571.531f, 1409.302f, 71.550f }, { -1559.139f, 1410.059f, 73.602f }, { -1523.646f, 1411.805f, 39.712f } },
-        16.0f, 5.00f, 0.204f,
+        16.0f, 5.00f,
         { { -1517.400f, 1425.160f, 35.556f }, 16.0f, 3.00f },
         { }
     },
     {
         { -1558.840f, 1306.861f, 73.162f, 0.345f },
         { { -1558.840f, 1306.861f, 73.162f }, { -1555.809f, 1307.950f, 72.828f }, { -1534.212f, 1313.592f, 72.273f }, { -1535.139f, 1328.153f, 66.558f } },
-        16.0f, 2.32f, 0.620f,
+        16.0f, 2.32f,
         { { -1532.060f, 1346.520f, 35.668f }, 16.0f, 5.00f },
         { }
     },
     {
         { -1539.394f, 1370.750f, 63.336f, 3.168f },
         { { -1539.394f, 1370.750f, 63.336f }, { -1547.212f, 1370.543f, 64.549f }, { -1561.240f, 1380.073f, 55.512f } },
-        16.0f, 4.00f, 0.292f,
+        16.0f, 4.00f,
         { { -1553.060f, 1397.020f, 35.565f }, 16.0f, 5.00f },
         { }
     },
     {
         { -1522.747f, 1458.594f, 63.983f, 4.868f },
         { { -1522.747f, 1458.594f, 63.983f }, { -1521.510f, 1450.690f, 71.236f } },
-        16.0f, 3.00f, 0.000f,
+        16.0f, 3.00f,
         { { -1521.330f, 1408.150f, 40.118f }, 16.0f, 5.00f },
         { { -1522.180f, 1395.390f, 35.556f }, 16.0f, 3.00f }
     },
     {
         { -1490.005f, 1370.417f, 71.986f, 3.163f },
         { { -1490.005f, 1370.417f, 71.986f }, { -1497.410f, 1370.259f, 73.238f }, { -1518.545f, 1381.559f, 40.911f } },
-        16.0f, 5.00f, 0.157f,
+        16.0f, 5.00f,
         { { -1527.770f, 1397.330f, 35.556f }, 16.0f, 3.41f },
         { }
     },
     {
         { -1477.299f, 1322.504f, 65.578f, 2.029f },
         { { -1477.299f, 1322.504f, 65.578f }, { -1478.019f, 1323.964f, 65.737f }, { -1477.748f, 1329.990f, 70.823f } },
-        16.0f, 3.00f, 0.173f,
+        16.0f, 3.00f,
         { { -1485.250f, 1358.220f, 61.231f }, 16.0f, 5.00f },
         { { -1511.610f, 1340.520f, 35.556f }, 16.0f, 5.00f }
     },
     {
         { -1476.222f, 1330.286f, 71.114f, 0.352f },
         { { -1476.222f, 1330.286f, 71.114f }, { -1471.240f, 1332.116f, 70.544f }, { -1463.252f, 1333.839f, 70.239f }, { -1476.055f, 1342.712f, 64.172f } },
-        8.0f, 10.53f, 0.447f,
+        8.0f, 10.53f,
         { { -1501.050f, 1347.990f, 35.556f }, 16.0f, 5.00f },
         { }
     },
     {
         { -1441.899f, 1450.797f, 71.416f, 3.141f },
         { { -1441.899f, 1450.797f, 71.416f }, { -1456.866f, 1450.804f, 71.394f }, { -1476.776f, 1440.854f, 60.718f } },
-        16.0f, 5.00f, 0.378f,
+        16.0f, 5.00f,
         { { -1491.300f, 1412.480f, 35.556f }, 16.0f, 5.00f },
         { }
     },
     {
         { -1421.830f, 1399.132f, 71.703f, 4.734f },
         { { -1421.830f, 1399.132f, 71.703f }, { -1421.443f, 1381.375f, 72.710f }, { -1461.004f, 1370.682f, 64.398f } },
-        16.0f, 5.00f, 0.298f,
+        16.0f, 5.00f,
         { { -1459.820f, 1386.060f, 36.004f }, 16.0f, 5.00f },
         { }
     },
     {
         { -1420.285f, 1438.854f, 71.380f, 4.711f },
         { { -1420.285f, 1438.854f, 71.380f }, { -1420.305f, 1427.311f, 72.922f }, { -1421.380f, 1413.828f, 64.132f } },
-        16.0f, 2.45f, 0.419f,
+        16.0f, 2.45f,
         { { -1437.750f, 1394.520f, 35.556f }, 16.0f, 5.00f },
         { }
     },
     {
         { -1396.460f, 1351.997f, 71.082f, 3.366f },
         { { -1396.460f, 1351.997f, 71.082f }, { -1401.122f, 1350.932f, 70.776f }, { -1421.379f, 1378.561f, 73.314f } },
-        16.0f, 5.00f, 0.123f,
+        16.0f, 5.00f,
         { { -1437.560f, 1364.630f, 35.556f }, 16.0f, 5.00f },
         { }
     },
     {
         { -1387.137f, 1385.486f, 64.509f, 4.657f },
         { { -1387.137f, 1385.486f, 64.509f }, { -1387.498f, 1378.988f, 65.385f }, { -1425.561f, 1358.085f, 65.881f } },
-        16.0f, 5.00f, 0.131f,
+        16.0f, 5.00f,
         { { -1447.210f, 1394.150f, 35.556f }, 16.0f, 5.00f },
         { }
     },
     {
         { -1386.695f, 1436.627f, 71.880f, 4.654f },
         { { -1386.695f, 1436.627f, 71.880f }, { -1387.120f, 1429.290f, 71.678f }, { -1387.314f, 1413.023f, 71.755f }, { -1387.639f, 1394.061f, 72.981f }, { -1421.267f, 1380.352f, 72.883f } },
-        16.0f, 12.43f, 0.540f,
+        16.0f, 12.43f,
         { { -1444.520f, 1388.680f, 35.556f }, 16.0f, 5.00f },
         { }
     },
     {
         { -1375.913f, 1426.943f, 65.642f, 3.177f },
         { { -1375.913f, 1426.943f, 65.642f }, { -1387.140f, 1426.550f, 71.656f } },
-        16.0f, 3.00f, 0.000f,
+        16.0f, 3.00f,
         { { -1417.490f, 1417.120f, 42.589f }, 8.0f, 69.90f },
         { { -1446.680f, 1420.500f, 35.556f }, 8.0f, 34.40f }
     },
     {
         { -1374.153f, 1389.038f, 36.237f, 5.103f },
         { { -1374.153f, 1389.038f, 36.237f }, { -1373.023f, 1386.290f, 36.154f }, { -1398.736f, 1363.804f, 35.556f } },
-        16.0f, 5.00f, 0.080f,
+        16.0f, 5.00f,
         { { -1435.170f, 1356.010f, 35.556f }, 16.0f, 5.00f },
         { }
     },
     {
         { -1371.455f, 1346.750f, 36.236f, 1.594f },
         { { -1371.455f, 1346.750f, 36.236f }, { -1371.759f, 1359.967f, 36.153f }, { -1388.774f, 1370.519f, 35.808f } },
-        16.0f, 4.00f, 0.398f,
+        16.0f, 4.00f,
         { { -1442.830f, 1381.440f, 35.556f }, 16.0f, 5.00f },
         { }
     }
@@ -575,6 +577,7 @@ private:
     enum State
     {
         STATE_SPAWNED,
+        STATE_RIDGE,
         STATE_ROUTE,
         STATE_JUMP,
         STATE_HOP,
@@ -592,15 +595,17 @@ private:
             }
 
             me->SetReactState(REACT_PASSIVE);
-            Movement::MoveSplineInit init(me);
-            init.MovebyPath(_route->nodes);
-            init.SetSmooth();
-            init.SetUncompressed();
-            init.SetVelocity(_route->speed);
-            init.SetParabolic(_route->amplitude, _route->start);
-            init.Launch();
-            _moving = true;
-            _state = STATE_ROUTE;
+            if (_route->nodes.size() > 2)
+            {
+                Movement::MoveSplineInit init(me);
+                init.MovebyPath(Movement::PointsArray(_route->nodes.begin(), _route->nodes.end() - 1));
+                init.SetVelocity(_route->speed);
+                init.Launch();
+                _moving = true;
+                _state = STATE_RIDGE;
+            }
+            else
+                LeapAlongRoute();
             return;
         }
 
@@ -609,6 +614,9 @@ private:
             _moving = false;
             switch (_state)
             {
+                case STATE_RIDGE:
+                    LeapAlongRoute();
+                    break;
                 case STATE_ROUTE:
                     _events.ScheduleEvent(EVENT_JUMP, 2500ms);
                     break;
@@ -653,6 +661,18 @@ private:
         }
     }
 
+    void LeapAlongRoute()
+    {
+        G3D::Vector3 const& edge = _route->nodes.back();
+        Movement::MoveSplineInit init(me);
+        init.MoveTo(edge.x, edge.y, edge.z, false);
+        init.SetParabolic(_route->amplitude, 0.0f);
+        init.SetVelocity(_route->speed);
+        init.Launch();
+        _moving = true;
+        _state = STATE_ROUTE;
+    }
+
     void Leap(RampagingWorgenLeap const& leap)
     {
         Movement::MoveSplineInit init(me);
@@ -678,8 +698,12 @@ private:
         _walkTimer = urand(1000, 4000);
         float angle = frand(0.0f, float(M_PI * 2));
         float distance = frand(1.0f, WANDER_DISTANCE);
+        Position to(rampagingWorgenRoofWalk.GetPositionX() + std::cos(angle) * distance, rampagingWorgenRoofWalk.GetPositionY() + std::sin(angle) * distance, rampagingWorgenRoofWalk.GetPositionZ());
+        if (me->GetExactDist(&to) < 0.5f)
+            return;
+
         Movement::MoveSplineInit init(me);
-        init.MoveTo(rampagingWorgenRoofWalk.GetPositionX() + std::cos(angle) * distance, rampagingWorgenRoofWalk.GetPositionY() + std::sin(angle) * distance, rampagingWorgenRoofWalk.GetPositionZ(), false);
+        init.MoveTo(to.GetPositionX(), to.GetPositionY(), to.GetPositionZ(), false);
         init.SetWalk(true);
         init.Launch();
     }

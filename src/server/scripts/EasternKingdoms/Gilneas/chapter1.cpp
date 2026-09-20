@@ -55,6 +55,18 @@
 // at once and, with periods this close, keep the runners bunched for many cycles. So
 // on its first tick after the load each runner despawns at once and comes back at a
 // random point in its own cycle; from then on the period holds.
+//
+// The runner by the south-east gate is not alone: a Shadowy Figure appears beside it
+// in the same instant, every time, and runs after it. The two are one clock, so the
+// runner summons the worgen as it sets off; npc_shadowy_figure takes it from there.
+enum PanickedCitizenRunner
+{
+    NPC_SHADOWY_FIGURE          = 34867
+};
+
+Position const panickedCitizenGateSpawn = { -1393.288f, 1339.969f, 35.583f };
+Position const shadowyFigureChaseSpawn  = { -1397.469f, 1340.787f, 35.706f, 3.606f };
+
 struct npc_panicked_citizen_runner : public NullCreatureAI
 {
     npc_panicked_citizen_runner(Creature* creature) : NullCreatureAI(creature) { }
@@ -91,6 +103,9 @@ struct npc_panicked_citizen_runner : public NullCreatureAI
             // position, which is node 1: the spawn point.
             me->GetMotionMaster()->MoveSmoothPath(POINT_ROUTE_END, route.data(), route.size(), false, false);
             _running = true;
+
+            if (me->GetHomePosition().GetExactDist2d(&panickedCitizenGateSpawn) < 2.0f)
+                me->SummonCreature(NPC_SHADOWY_FIGURE, shadowyFigureChaseSpawn, TEMPSUMMON_TIMED_DESPAWN, 25 * IN_MILLISECONDS);
             return;
         }
 
@@ -108,6 +123,163 @@ private:
     uint32 _alive = 0;
     bool _running = false;
     bool _fresh = true;
+};
+
+/*######
+## Shadowy Figure 34867 - the worgen on the roofs of Merchant Square
+######*/
+
+// Ten Shadowy Figures sit on the roofs around Merchant Square in the default phase and
+// what each does is fixed to where it stands. One roars every 2.4 s. One kneels and
+// every 7.3 s stands up, walks 4.8 yd along its ridge and kneels again where it stops;
+// one kneels and every 6.1 s stands up, shuffles 3.5 yd out and back and kneels again.
+// Three jump back and forth between two roof points at 16 yd/s on a parabola every
+// 7.3-8.5 s, each pair with its own apex. The other four never move. The kneelers'
+// stand state comes from their creature_addon rows; the script only breaks it for the
+// move. Moves go out as raw splines: there is no ground path between two roofs.
+//
+// The eleventh is the one on the ground: the gate runner summons it (see above) and it
+// runs the fixed route in gilneas.h at its run speed of 8 yd/s, vanishing at the end.
+// It has no spawn row, so it is told apart by being a summon.
+//
+// Each roof mover starts its cycle at a random point after a grid load so the three
+// jumpers do not take off together.
+enum ShadowyFigureKind
+{
+    KIND_ROAR,
+    KIND_PACE,
+    KIND_SHUFFLE,
+    KIND_JUMP
+};
+
+struct ShadowyFigurePost
+{
+    Position spawn;
+    ShadowyFigureKind kind;
+    Position target;
+    float apex;
+    uint32 period;
+};
+
+ShadowyFigurePost const shadowyFigurePosts[] =
+{
+    { { -1531.320f, 1370.038f, 71.835f }, KIND_ROAR,    { },                                  0.0f, 2400 },
+    { { -1421.560f, 1386.360f, 71.876f }, KIND_PACE,    { -1421.680f, 1391.150f, 71.270f },   0.0f, 7300 },
+    { { -1446.231f, 1340.991f, 71.157f }, KIND_SHUFFLE, { -1445.241f, 1337.629f, 71.136f },   0.0f, 6100 },
+    { { -1421.311f, 1409.007f, 63.297f }, KIND_JUMP,    { -1420.115f, 1433.424f, 71.269f },   6.4f, 7300 },
+    { { -1464.899f, 1450.804f, 71.770f }, KIND_JUMP,    { -1506.570f, 1451.028f, 71.198f },   9.0f, 8500 },
+    { { -1513.757f, 1319.587f, 72.690f }, KIND_JUMP,    { -1488.443f, 1327.366f, 71.063f },   4.0f, 7300 }
+};
+
+struct npc_shadowy_figure : public NullCreatureAI
+{
+    npc_shadowy_figure(Creature* creature) : NullCreatureAI(creature)
+    {
+        if (me->IsSummon())
+            return;
+
+        for (ShadowyFigurePost const& post : shadowyFigurePosts)
+            if (me->GetHomePosition().GetExactDist2d(&post.spawn) < 2.0f)
+                _post = &post;
+    }
+
+    void Reset() override
+    {
+        _events.Reset();
+        _moving = false;
+        _toTarget = true;
+        if (_post)
+            _events.ScheduleEvent(EVENT_ACT, Milliseconds(urand(1000, _post->period)));
+    }
+
+    void IsSummonedBy(Unit* /*summoner*/) override
+    {
+        me->GetMotionMaster()->MoveSmoothPath(POINT_CHASE_END, shadowyFigureChasePath, shadowyFigureChasePathSize, false, false);
+        _moving = true;
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_moving && me->movespline->Finalized())
+        {
+            _moving = false;
+            if (me->IsSummon())
+            {
+                me->DespawnOrUnsummon();
+                return;
+            }
+            if (_post->kind == KIND_PACE || _post->kind == KIND_SHUFFLE)
+                me->SetStandState(UNIT_STAND_STATE_KNEEL);
+        }
+
+        if (!_post)
+            return;
+
+        _events.Update(diff);
+
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            if (eventId != EVENT_ACT)
+                continue;
+
+            _events.ScheduleEvent(EVENT_ACT, Milliseconds(_post->period));
+            if (_moving)
+                continue;
+
+            switch (_post->kind)
+            {
+                case KIND_ROAR:
+                    me->HandleEmoteCommand(EMOTE_ONESHOT_ROAR);
+                    break;
+                case KIND_PACE:
+                {
+                    me->SetStandState(UNIT_STAND_STATE_STAND);
+                    Movement::MoveSplineInit init(me);
+                    Position const& to = _toTarget ? _post->target : _post->spawn;
+                    init.MoveTo(to.GetPositionX(), to.GetPositionY(), to.GetPositionZ(), false);
+                    init.SetWalk(true);
+                    init.Launch();
+                    _toTarget = !_toTarget;
+                    _moving = true;
+                    break;
+                }
+                case KIND_SHUFFLE:
+                {
+                    me->SetStandState(UNIT_STAND_STATE_STAND);
+                    Movement::MoveSplineInit init(me);
+                    init.MovebyPath({ AsVector3(_post->spawn), AsVector3(_post->target), AsVector3(_post->spawn) });
+                    init.SetWalk(true);
+                    init.Launch();
+                    _moving = true;
+                    break;
+                }
+                case KIND_JUMP:
+                {
+                    Movement::MoveSplineInit init(me);
+                    Position const& to = _toTarget ? _post->target : _post->spawn;
+                    init.MoveTo(to.GetPositionX(), to.GetPositionY(), to.GetPositionZ(), false);
+                    init.SetParabolic(_post->apex, 0.0f);
+                    init.SetVelocity(JUMP_SPEED);
+                    init.Launch();
+                    _toTarget = !_toTarget;
+                    _moving = true;
+                    break;
+                }
+            }
+        }
+    }
+
+private:
+    static G3D::Vector3 AsVector3(Position const& pos) { return { pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ() }; }
+
+    static constexpr uint32 EVENT_ACT = 1;
+    static constexpr uint32 POINT_CHASE_END = 1;
+    static constexpr float JUMP_SPEED = 16.0f;
+
+    EventMap _events;
+    ShadowyFigurePost const* _post = nullptr;
+    bool _moving = false;
+    bool _toTarget = true;
 };
 
 /*######
@@ -898,6 +1070,7 @@ public:
 void AddSC_gilneas_c1()
 {
     RegisterCreatureAI(npc_panicked_citizen_runner);
+    RegisterCreatureAI(npc_shadowy_figure);
     new npc_frightened_citizen();
     new npc_worgen_runt();
     new npc_josiah_avery();

@@ -19,6 +19,27 @@
 #define GILNEAS_M_
 
 /*######
+## Shadowy Figure 34867 - the ground one by the south-east gate of Merchant Square
+######*/
+
+// Put out by the Panicked Citizen runner that spawns beside it; it darts 8 yd west
+// first, then runs after the citizen up the east side of the square. Node 1 is where
+// the runner summons it.
+uint32 const shadowyFigureChasePathSize = 8;
+
+Position const shadowyFigureChasePath[shadowyFigureChasePathSize] =
+{
+    { -1397.469f, 1340.787f, 35.706f },
+    { -1404.601f, 1337.215f, 35.739f },
+    { -1382.910f, 1342.005f, 35.739f },
+    { -1371.120f, 1351.326f, 36.153f },
+    { -1368.863f, 1377.066f, 36.153f },
+    { -1368.078f, 1411.813f, 36.154f },
+    { -1367.785f, 1445.033f, 36.154f },
+    { -1378.724f, 1461.153f, 36.154f },
+};
+
+/*######
 ## Quest 14154 - By the Skin of his Teeth
 ######*/
 

@@ -49,6 +49,11 @@
 // appears. JustRespawned only fires from Creature::Respawn, not on the first grid
 // load, which is why the leg starts from UpdateAI. A spawn without a path row does
 // nothing. The spawns are MovementType 0 so no generator moves them under the spline.
+//
+// The nine clocks run independently of each other: a grid load would start them all
+// at once and, with periods this close, keep the runners bunched for many cycles. So
+// on its first tick after the load each runner despawns at once and comes back at a
+// random point in its own cycle; from then on the period holds.
 struct npc_panicked_citizen_runner : public NullCreatureAI
 {
     npc_panicked_citizen_runner(Creature* creature) : NullCreatureAI(creature) { }
@@ -61,6 +66,13 @@ struct npc_panicked_citizen_runner : public NullCreatureAI
 
     void UpdateAI(uint32 diff) override
     {
+        if (_fresh)
+        {
+            _fresh = false;
+            me->DespawnOrUnsummon(0, Seconds(urand(1, std::max<uint32>(me->GetRespawnDelay(), 1))));
+            return;
+        }
+
         _alive += diff;
 
         if (!_running)
@@ -94,6 +106,7 @@ private:
 
     uint32 _alive = 0;
     bool _running = false;
+    bool _fresh = true;
 };
 
 /*######

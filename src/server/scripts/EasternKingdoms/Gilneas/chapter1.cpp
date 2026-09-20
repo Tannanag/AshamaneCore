@@ -294,8 +294,6 @@ private:
 // segment crosses a gap or drops down the roof - straight into a 2.5 s pause on the
 // edge, then leaps to a fixed landing at 16 yd/s with a 5 yd apex (a few short hops
 // arc 3 yd). Three land on a ledge and hop to the ground 3 s later.
-// One route's two leaps go at run speed under full gravity, which puts their apexes
-// at 70 and 34 yd; that is what the pair looks like.
 // On the ground a worgen is the plain fighter: aggressive, attacks the nearest
 // Gilneas City Guard within 15 yd every 3 s while out of combat, roams 5 yd at walk
 // when idle and enrages once below 30 %. Four work at the market stalls with the
@@ -471,8 +469,8 @@ RampagingWorgenRoute const rampagingWorgenRoutes[] =
         { -1375.913f, 1426.943f, 65.642f, 3.177f },
         { { -1375.913f, 1426.943f, 65.642f }, { -1387.140f, 1426.550f, 71.656f } },
         16.0f, 3.00f,
-        { { -1417.490f, 1417.120f, 42.589f }, 8.0f, 69.90f },
-        { { -1446.680f, 1420.500f, 35.556f }, 8.0f, 34.40f }
+        { { -1417.490f, 1417.120f, 42.589f }, 16.0f, 5.00f },
+        { { -1446.680f, 1420.500f, 35.556f }, 16.0f, 5.00f }
     },
     {
         { -1374.153f, 1389.038f, 36.237f, 5.103f },

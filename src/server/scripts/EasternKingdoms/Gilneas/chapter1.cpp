@@ -286,21 +286,22 @@ private:
 ## Rampaging Worgen 34884 - the pack in Merchant Square (phase 170)
 ######*/
 
-// Fifty-eight Rampaging Worgen hold the square once Lockdown! is turned in, and what
-// each does is fixed to its spawn point. Twenty-one come in from above: nineteen
-// spawn on the roofs and two on the ground behind the east row of houses. Each runs a
-// fixed route to its jump-off point as one bounding spline - 16 yd/s (one at its run
-// speed of 8) with a parabola over the whole route, since most routes cross a gap or
-// drop down a roof on the way - pauses 2.5 s on the edge and leaps to a fixed landing
-// at 16 yd/s with a 5 yd apex (a few short hops arc 3 yd). Three land on a ledge and
-// hop to the ground 3 s later. One route's two leaps go at run speed under full
-// gravity, which puts their apexes at 70 and 34 yd; that is what the pair looks like.
+// Thirty-seven Rampaging Worgen hold the square once Lockdown! is turned in, and what
+// each does is fixed to its spawn point. Thirty-two come in from above, on twenty-one
+// spawn points (eleven of them carry two rows): nineteen on the roofs and two on the
+// ground behind the east row of houses. Each runs a fixed route to its jump-off point
+// as one bounding spline - 16 yd/s (one at its run speed of 8) with a parabola over
+// the whole route, since most routes cross a gap or drop down a roof on the way -
+// pauses 2.5 s on the edge and leaps to a fixed landing at 16 yd/s with a 5 yd apex
+// (a few short hops arc 3 yd). Three land on a ledge and hop to the ground 3 s later.
+// One route's two leaps go at run speed under full gravity, which puts their apexes
+// at 70 and 34 yd; that is what the pair looks like.
 // On the ground a worgen is the plain fighter: aggressive, attacks the nearest
 // Gilneas City Guard within 15 yd every 3 s while out of combat, roams 5 yd at walk
 // when idle and enrages once below 30 %. Four work at the market stalls with the
 // emote from their creature_addon rows and never seek out a guard; they chase only
-// when hit. One prowls a flat roof at (-1497, 1451) and never comes down. The other
-// thirty-two spawn on the ground.
+// when hit. One prowls a flat roof at (-1497, 1451) and never comes down. A worgen
+// whose spawn is in none of the tables is simply the plain fighter.
 //
 // The route and the leaps go out as raw splines: there is no ground path from a roof.
 // They run under the idle generator, so the spawn rows are MovementType 0 and the

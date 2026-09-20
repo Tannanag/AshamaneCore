@@ -20,6 +20,7 @@
 #include "CombatAI.h"
 #include "MotionMaster.h"
 #include "MoveSpline.h"
+#include "MoveSplineInit.h"
 #include "ObjectAccessor.h"
 #include "GameObject.h"
 #include "GameObjectAI.h"
@@ -771,36 +772,60 @@ class npc_crowleys_horse : public CreatureScript
         }
 };
 
-enum GileanCrow
-{
-    SPELL_GILNEAN_CROW      = 93275,
-    EVENT_APPLY_HOVER_BYTES = 1,
-    EVENT_FLY_AWAY_1        = 2,
-    EVENT_FLY_AWAY_2        = 3,
+/*######
+## Gilnean Crow 50260
+######*/
 
-    POINT_NONE              = 0,
-    POINT_CROW_FLIGHT       = 1
+// Crows sit on the ground in clusters, in the fly animation tier with gravity off,
+// and scatter when a Crow Scatter Trap 207417 pings them with 93275. A pinged crow
+// stands up and 0.4 s later flies three straight legs at 8 yd/s: 7 yd out and 7 yd up
+// in a random direction, the same again turned 160 degrees, then 10-29 yd nearly level
+// in a new random direction. It is gone 4 s after the ping, mid-leg, and its spawn
+// point puts the next one out on the spawn's respawn timer. The legs go out as raw
+// splines: a point generator would path-find toward a spot in the air.
+//
+// The template carries CREATURE_FLAG_EXTRA_NO_MOVE_FLAGS_UPDATE so the script owns the
+// movement flags: gravity stays off while the crow sits, which is what makes the first
+// leg a flying spline rather than a run up an invisible ramp. Reset also clears the
+// fall the core's death-fall leaves on a despawned flyer, and the crow is taken off the
+// clients before the despawn so that fall is never shown.
+enum GilneanCrow
+{
+    SPELL_PING_GILNEAN_CROW = 93275,
+
+    EVENT_CROW_LEG_1        = 1,
+    EVENT_CROW_LEG_2        = 2,
+    EVENT_CROW_LEG_3        = 3,
+    EVENT_CROW_DESPAWN      = 4,
+
+    ANIM_TIER_FLY           = 3
 };
 
 struct npc_gilnean_crow : public PassiveAI
 {
     npc_gilnean_crow(Creature* creature) : PassiveAI(creature) { }
 
-    void SpellHit(Unit* /*caster*/, SpellInfo const* spell) override
+    void Reset() override
     {
-        if (spell->Id == SPELL_GILNEAN_CROW)
-            _events.ScheduleEvent(EVENT_APPLY_HOVER_BYTES, 500ms);
+        _events.Reset();
+        _scattered = false;
+        me->SetFall(false);
+        me->SetDisableGravity(true);
+        me->SetByteValue(UNIT_FIELD_BYTES_1, UNIT_BYTES_1_OFFSET_ANIM_TIER, ANIM_TIER_FLY);
     }
 
-    void MovementInform(uint32 type, uint32 pointId) override
+    void SpellHit(Unit* /*caster*/, SpellInfo const* spell) override
     {
-        if (type == POINT_MOTION_TYPE && pointId == POINT_CROW_FLIGHT)
-        {
-            Position pos = me->GetRandomNearPosition(8.0f);
-            pos.m_positionZ = me->GetPositionZ() + 10.0f;
-            me->GetMotionMaster()->MovePoint(POINT_NONE, pos);
-            me->DespawnOrUnsummon(14s);
-        }
+        if (spell->Id != SPELL_PING_GILNEAN_CROW || _scattered)
+            return;
+
+        _scattered = true;
+        _heading = frand(0.0f, float(M_PI * 2));
+        me->SetStandState(UNIT_STAND_STATE_STAND);
+        _events.ScheduleEvent(EVENT_CROW_LEG_1, 400ms);
+        _events.ScheduleEvent(EVENT_CROW_LEG_2, 1600ms);
+        _events.ScheduleEvent(EVENT_CROW_LEG_3, 2800ms);
+        _events.ScheduleEvent(EVENT_CROW_DESPAWN, 4s);
     }
 
     void UpdateAI(uint32 diff) override
@@ -811,25 +836,39 @@ struct npc_gilnean_crow : public PassiveAI
         {
             switch (eventId)
             {
-                case EVENT_APPLY_HOVER_BYTES:
-                    me->RemoveByteFlag(UNIT_FIELD_BYTES_1, UNIT_BYTES_1_OFFSET_STAND_STATE, UNIT_BYTE1_FLAG_ALWAYS_STAND);
-                    me->SetByteFlag(UNIT_FIELD_BYTES_1, UNIT_BYTES_1_OFFSET_ANIM_TIER, UNIT_BYTE1_FLAG_UNK_3);
-                    _events.ScheduleEvent(EVENT_FLY_AWAY_1, 1s);
+                case EVENT_CROW_LEG_1:
+                    Fly(_heading, 7.1f, 7.1f);
                     break;
-                case EVENT_FLY_AWAY_1:
-                {
-                    Position pos = me->GetRandomNearPosition(7.0f);
-                    pos.m_positionZ = me->GetPositionZ() + 8.0f;
-                    me->GetMotionMaster()->MovePoint(POINT_CROW_FLIGHT, pos);
+                case EVENT_CROW_LEG_2:
+                    _heading += float(M_PI * 160.0 / 180.0);
+                    Fly(_heading, 7.1f, 7.1f);
                     break;
-                }
+                case EVENT_CROW_LEG_3:
+                    Fly(frand(0.0f, float(M_PI * 2)), frand(10.0f, 29.0f), frand(1.0f, 6.0f));
+                    break;
+                case EVENT_CROW_DESPAWN:
+                    me->DestroyForNearbyPlayers();
+                    me->DespawnOrUnsummon(0, Seconds(me->GetRespawnDelay()));
+                    break;
                 default:
                     break;
             }
         }
     }
+
 private:
+    void Fly(float heading, float distance, float climb)
+    {
+        Movement::MoveSplineInit init(me);
+        init.MoveTo(me->GetPositionX() + std::cos(heading) * distance, me->GetPositionY() + std::sin(heading) * distance, me->GetPositionZ() + climb, false);
+        init.SetFly();
+        init.SetVelocity(8.0f);
+        init.Launch();
+    }
+
     EventMap _events;
+    float _heading = 0.0f;
+    bool _scattered = false;
 };
 
 const uint32 WorgenOrCitizen[] =

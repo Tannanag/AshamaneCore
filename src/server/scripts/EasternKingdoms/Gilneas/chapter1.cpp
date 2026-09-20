@@ -19,6 +19,7 @@
 #include "ScriptMgr.h"
 #include "CombatAI.h"
 #include "MotionMaster.h"
+#include "MoveSpline.h"
 #include "ObjectAccessor.h"
 #include "GameObject.h"
 #include "GameObjectAI.h"
@@ -30,6 +31,70 @@
 #include "SpellScript.h"
 #include "TemporarySummon.h"
 #include "Vehicle.h"
+#include "WaypointManager.h"
+
+/*######
+## Panicked Citizen 34851 - the runners of Merchant Square
+######*/
+
+// Nine spawn points around Merchant Square each put out a Panicked Citizen that runs
+// one fixed route at its run speed of 8 yd/s and vanishes where the route ends; the
+// spawn point then puts out the next one, 51-77 s from one spawn to the next (187 s
+// for the one at the south-east gate). The route is the waypoint_data path the
+// spawn's creature_addon names, node 1 on the spawn point, and it goes out as a single
+// linear spline: the waypoint generator would stop and re-aim at every node. The
+// spawn's spawntimesecs is the spawn-to-spawn period, so on arrival the citizen
+// despawns with whatever is left of it as the respawn timer -- DespawnOrUnsummon with
+// a forced timer zeroes the corpse delay, so that is exactly when the next one
+// appears. JustRespawned only fires from Creature::Respawn, not on the first grid
+// load, which is why the leg starts from UpdateAI. A spawn without a path row does
+// nothing. The spawns are MovementType 0 so no generator moves them under the spline.
+struct npc_panicked_citizen_runner : public NullCreatureAI
+{
+    npc_panicked_citizen_runner(Creature* creature) : NullCreatureAI(creature) { }
+
+    void Reset() override
+    {
+        _alive = 0;
+        _running = false;
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _alive += diff;
+
+        if (!_running)
+        {
+            WaypointPath const* path = sWaypointMgr->GetPath(me->GetWaypointPath());
+            if (!path || path->size() < 2)
+                return;
+
+            std::vector<Position> route;
+            route.reserve(path->size());
+            for (WaypointData const* node : *path)
+                route.emplace_back(node->x, node->y, node->z);
+
+            // MoveSplineInit::Launch overwrites the first point with the current
+            // position, which is node 1: the spawn point.
+            me->GetMotionMaster()->MoveSmoothPath(POINT_ROUTE_END, route.data(), route.size(), false, false);
+            _running = true;
+            return;
+        }
+
+        if (!me->movespline->Finalized())
+            return;
+
+        uint32 period = me->GetRespawnDelay();
+        uint32 ran = _alive / IN_MILLISECONDS;
+        me->DespawnOrUnsummon(0, Seconds(period > ran ? period - ran : 1));
+    }
+
+private:
+    static constexpr uint32 POINT_ROUTE_END = 1;
+
+    uint32 _alive = 0;
+    bool _running = false;
+};
 
 /*######
 ## Quest 14098 - Evacuate the Merchant Square
@@ -780,6 +845,7 @@ public:
 
 void AddSC_gilneas_c1()
 {
+    RegisterCreatureAI(npc_panicked_citizen_runner);
     new npc_frightened_citizen();
     new npc_worgen_runt();
     new npc_josiah_avery();

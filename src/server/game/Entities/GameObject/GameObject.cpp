@@ -2090,6 +2090,10 @@ void GameObject::CastSpell(Unit* target, uint32 spellId, TriggerCastFlags trigge
     if (!trigger)
         return;
 
+    // the trigger is summoned without a summoner and so without a phase; give it the
+    // gameobject's, or a phased trap's spell finds no targets in that phase
+    PhasingHandler::InheritPhaseShift(trigger, this);
+
     // remove immunity flags, to allow spell to target anything
     trigger->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC | UNIT_FLAG_IMMUNE_TO_PC);
 

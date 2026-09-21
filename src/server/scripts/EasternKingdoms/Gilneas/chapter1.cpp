@@ -726,108 +726,181 @@ private:
 ## Quest 14098 - Evacuate the Merchant Square
 ######*/
 
+// A knock on a Merchant Square Door summons its citizen, and sometimes a worgen after
+// it, on the trigger inside the doorway. The first leg is a fixed route out through
+// the door frame (the doorway has no pathfinding route); the citizen then runs to a
+// point on the square, if the door has one, and on to the gate.
 enum FrightenedCitizen
 {
     SAY_FRIGHTENED_CITIZEN_RESCUE   = 0,
+    SAY_WORGEN_ENRAGE               = 0,
 
-    NPC_EVACUATION_STALKER_FIRST    = 35830,
-    NPC_EVACUATION_STALKER_NEAR     = 35010,
-    NPC_EVACUATION_STALKER_FAR      = 35011,
-    NPC_RAMPAGING_WORGEN            = 35660,
+    SPELL_ENRAGE_HASTE              = 56646,
 
     CREDIT_35830                    = 35830,
 
-    POINT_STALKER_FIRST             = 1,
-    POINT_STALKER_NEAR              = 2,
-    POINT_STALKER_FAR               = 3,
+    POINT_DOOR_EXIT                 = 1,
+    POINT_SQUARE                    = 2,
+    POINT_GATE                      = 3,
 
-    EVENT_TALK_FRIGHTENED           = 1,
-    EVENT_MOVE_TO_NEAR_STALKER      = 2,
-    EVENT_MOVE_TO_FAR_STALKER       = 3,
-    EVENT_DESPAWN                   = 4
+    EVENT_CREDIT_AND_RUN            = 1,
+    EVENT_LEAVE_HOUSE               = 2,
+    EVENT_HUNT                      = 3
 };
 
-class npc_frightened_citizen : public CreatureScript
+struct EvacuationDoor
 {
-    public:
-        npc_frightened_citizen() : CreatureScript("npc_frightened_citizen") { }
+    Position spawn;                 // the door's trigger, where the summon lands
+    std::vector<Position> exit;     // out through the door, the spawn point first
+    bool hasSquare;
+    Position square;
+};
 
-        struct npc_frightened_citizenAI : public PassiveAI
-        {
-            npc_frightened_citizenAI(Creature* creature) : PassiveAI(creature) { }
+Position const evacuationGate = { -1569.8f, 1323.2f, 35.6f };
 
-            void IsSummonedBy(Unit* /*summoner*/) override
+std::vector<EvacuationDoor> const evacuationDoors =
+{
+    { { -1573.93f, 1381.87f, 36.99f }, { { -1573.93f, 1381.87f, 36.99f }, { -1571.10f, 1383.26f, 36.99f }, { -1570.84f, 1384.08f, 37.00f }, { -1570.27f, 1384.89f, 37.00f }, { -1569.99f, 1386.06f, 36.36f }, { -1569.60f, 1387.68f, 36.41f } }, true, { -1553.1f, 1394.0f, 35.6f } },
+    { { -1566.31f, 1413.51f, 36.64f }, { { -1566.31f, 1413.51f, 36.64f }, { -1565.56f, 1413.15f, 36.64f }, { -1564.25f, 1410.68f, 36.64f }, { -1562.61f, 1410.14f, 36.64f }, { -1561.41f, 1410.00f, 36.05f }, { -1561.02f, 1409.96f, 36.03f }, { -1559.24f, 1409.76f, 35.97f } }, true, { -1547.3f, 1408.9f, 35.6f } },
+    { { -1533.91f, 1447.53f, 36.64f }, { { -1533.91f, 1447.53f, 36.64f }, { -1534.16f, 1447.38f, 36.64f }, { -1536.50f, 1445.92f, 36.64f }, { -1537.03f, 1444.28f, 36.64f }, { -1537.21f, 1443.08f, 36.00f }, { -1537.43f, 1441.55f, 35.98f }, { -1537.60f, 1440.43f, 35.97f } }, false, { } },
+    { { -1516.33f, 1375.24f, 36.53f }, { { -1516.33f, 1375.24f, 36.53f }, { -1516.12f, 1374.76f, 36.53f }, { -1515.00f, 1372.10f, 36.53f }, { -1513.36f, 1371.57f, 36.53f }, { -1512.19f, 1371.46f, 35.99f }, { -1511.78f, 1371.42f, 36.00f }, { -1508.22f, 1371.37f, 36.00f }, { -1506.77f, 1371.35f, 35.56f } }, false, { } },
+    { { -1490.54f, 1367.53f, 36.53f }, { { -1490.54f, 1367.53f, 36.53f }, { -1491.98f, 1369.91f, 36.53f }, { -1492.25f, 1370.35f, 36.53f } }, true, { -1494.6f, 1341.2f, 35.6f } },
+    { { -1459.78f, 1447.69f, 36.64f }, { { -1459.78f, 1447.69f, 36.64f }, { -1460.54f, 1447.27f, 36.64f }, { -1462.97f, 1445.92f, 36.64f }, { -1463.50f, 1444.28f, 36.64f }, { -1463.67f, 1443.09f, 36.00f }, { -1463.85f, 1441.79f, 35.98f }, { -1463.95f, 1441.07f, 35.98f } }, true, { -1474.2f, 1426.7f, 35.6f } },
+    { { -1425.08f, 1409.70f, 36.78f }, { { -1425.08f, 1409.70f, 36.78f }, { -1422.31f, 1411.31f, 36.79f }, { -1421.92f, 1412.21f, 36.79f }, { -1421.58f, 1412.98f, 36.79f }, { -1421.45f, 1414.15f, 36.00f }, { -1421.33f, 1415.59f, 36.00f }, { -1421.35f, 1416.15f, 35.56f }, { -1421.13f, 1417.47f, 35.56f } }, true, { -1436.3f, 1420.5f, 35.6f } },
+    { { -1423.91f, 1432.49f, 36.41f }, { { -1423.91f, 1432.49f, 36.41f }, { -1424.02f, 1432.78f, 36.41f }, { -1425.08f, 1435.50f, 36.41f }, { -1426.72f, 1435.39f, 36.42f }, { -1427.91f, 1435.30f, 35.80f }, { -1428.31f, 1435.28f, 35.76f }, { -1428.84f, 1435.50f, 35.77f }, { -1431.40f, 1436.61f, 35.91f }, { -1432.41f, 1437.04f, 35.85f } }, true, { -1437.0f, 1421.7f, 35.6f } },
+    { { -1391.25f, 1399.27f, 36.41f }, { { -1391.25f, 1399.27f, 36.41f }, { -1392.84f, 1402.06f, 36.41f }, { -1393.74f, 1402.46f, 36.42f }, { -1394.52f, 1402.79f, 36.42f }, { -1395.29f, 1402.92f, 36.11f }, { -1395.95f, 1403.03f, 35.92f }, { -1396.41f, 1403.11f, 35.95f }, { -1397.94f, 1403.38f, 35.95f } }, true, { -1402.6f, 1392.7f, 35.6f } },
+    // the five doors on the west side: straight out to the marker in front of each
+    { { -1545.37f, 1306.57f, 36.50f }, { { -1545.37f, 1306.57f, 36.50f }, { -1551.7f, 1308.9f, 36.0f } }, false, { } },
+    { { -1587.82f, 1356.02f, 36.61f }, { { -1587.82f, 1356.02f, 36.61f }, { -1583.4f, 1363.1f, 35.7f } }, false, { } },
+    { { -1531.89f, 1318.65f, 36.66f }, { { -1531.89f, 1318.65f, 36.66f }, { -1530.5f, 1326.7f, 35.6f } }, false, { } },
+    { { -1579.76f, 1339.98f, 36.61f }, { { -1579.76f, 1339.98f, 36.61f }, { -1571.9f, 1335.8f, 35.7f } }, false, { } },
+    { { -1489.31f, 1330.34f, 36.57f }, { { -1489.31f, 1330.34f, 36.57f }, { -1487.2f, 1338.2f, 35.6f } }, false, { } }
+};
+
+EvacuationDoor const* FindEvacuationDoor(Position const& pos)
+{
+    for (EvacuationDoor const& door : evacuationDoors)
+        if (door.spawn.GetExactDist2d(&pos) < 2.0f)
+            return &door;
+    return nullptr;
+}
+
+// 34981 and 35836
+struct npc_frightened_citizen : public PassiveAI
+{
+    npc_frightened_citizen(Creature* creature) : PassiveAI(creature) { }
+
+    void IsSummonedBy(Unit* /*summoner*/) override
+    {
+        _door = FindEvacuationDoor(me->GetPosition());
+        if (_door)
+            me->GetMotionMaster()->MoveSmoothPath(POINT_DOOR_EXIT, _door->exit.data(), _door->exit.size(), false, false);
+        else
+            me->GetMotionMaster()->MovePoint(POINT_GATE, evacuationGate, true);
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type == EFFECT_MOTION_TYPE && id == POINT_DOOR_EXIT)
         {
-            if (Creature* stalkerNear = me->FindNearestCreature(NPC_EVACUATION_STALKER_FIRST, 20.0f))
-                me->GetMotionMaster()->MovePoint(POINT_STALKER_FIRST, stalkerNear->GetPosition(), true);
+            Talk(SAY_FRIGHTENED_CITIZEN_RESCUE);
+            _events.ScheduleEvent(EVENT_CREDIT_AND_RUN, Milliseconds(1200));
         }
+        else if (type == POINT_MOTION_TYPE && id == POINT_SQUARE)
+            me->GetMotionMaster()->MovePoint(POINT_GATE, evacuationGate, true);
+        else if (type == POINT_MOTION_TYPE && id == POINT_GATE)
+            me->DespawnOrUnsummon();
+    }
 
-            void MovementInform(uint32 type, uint32 id) override
+    void UpdateAI(uint32 diff) override
+    {
+        _events.Update(diff);
+
+        if (_events.ExecuteEvent() == EVENT_CREDIT_AND_RUN)
         {
-            if (type != POINT_MOTION_TYPE)
-                return;
+            if (Unit* summoner = me->ToTempSummon()->GetSummoner())
+                if (Player* player = summoner->ToPlayer())
+                    player->KilledMonsterCredit(CREDIT_35830);
 
-            switch (id)
+            if (_door && _door->hasSquare)
+                me->GetMotionMaster()->MovePoint(POINT_SQUARE, _door->square, true);
+            else
+                me->GetMotionMaster()->MovePoint(POINT_GATE, evacuationGate, true);
+        }
+    }
+
+private:
+    EventMap _events;
+    EvacuationDoor const* _door = nullptr;
+};
+
+// 35660 - the worgen that comes out of the door after a citizen. It waits inside,
+// untouchable, runs out the same way, and only then can be fought; it goes for the
+// player who knocked.
+struct npc_rampaging_worgen_evacuation : public ScriptedAI
+{
+    npc_rampaging_worgen_evacuation(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        _summoner = summoner->GetGUID();
+        _door = FindEvacuationDoor(me->GetPosition());
+        me->SetReactState(REACT_PASSIVE);
+        _events.ScheduleEvent(EVENT_LEAVE_HOUSE, Milliseconds(2400));
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type == EFFECT_MOTION_TYPE && id == POINT_DOOR_EXIT)
+            _events.ScheduleEvent(EVENT_HUNT, Milliseconds(500));
+    }
+
+    void DamageTaken(Unit* /*attacker*/, uint32& damage) override
+    {
+        if (!_enraged && me->HealthBelowPctDamaged(30, damage))
+        {
+            _enraged = true;
+            DoCast(me, SPELL_ENRAGE_HASTE);
+            Talk(SAY_WORGEN_ENRAGE);
+        }
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _events.Update(diff);
+
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
             {
-                case POINT_STALKER_FIRST:
-                    _events.ScheduleEvent(EVENT_TALK_FRIGHTENED, Seconds(1));
+                case EVENT_LEAVE_HOUSE:
+                    if (_door)
+                        me->GetMotionMaster()->MoveSmoothPath(POINT_DOOR_EXIT, _door->exit.data(), _door->exit.size(), false, false);
+                    else
+                        _events.ScheduleEvent(EVENT_HUNT, Milliseconds(1));
                     break;
-                case POINT_STALKER_NEAR:
-                    _events.ScheduleEvent(EVENT_MOVE_TO_FAR_STALKER, Milliseconds(1));
-                    break;
-                case POINT_STALKER_FAR:
-                    _events.ScheduleEvent(EVENT_DESPAWN, Milliseconds(1));
+                case EVENT_HUNT:
+                    me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+                    me->SetReactState(REACT_AGGRESSIVE);
+                    if (Unit* summoner = ObjectAccessor::GetUnit(*me, _summoner))
+                        AttackStart(summoner);
                     break;
                 default:
                     break;
             }
         }
 
-            void UpdateAI(uint32 diff) override
-        {
-            _events.Update(diff);
+        if (!UpdateVictim())
+            return;
 
-            while (uint32 eventId = _events.ExecuteEvent())
-            {
-                switch (eventId)
-                {
-                    case EVENT_TALK_FRIGHTENED:
-                        if (Unit* summoner = me->ToTempSummon()->GetSummoner())
-                        {
-                            if (Player* player = summoner->ToPlayer())
-                            {
-                                player->KilledMonsterCredit(CREDIT_35830);
-                                Talk(SAY_FRIGHTENED_CITIZEN_RESCUE, summoner);
-                            }
-                        }
-                        _events.ScheduleEvent(EVENT_MOVE_TO_NEAR_STALKER, Seconds(2));
-                        break;
-                    case EVENT_MOVE_TO_NEAR_STALKER:
-                        if (Creature* stalker = me->FindNearestCreature(NPC_EVACUATION_STALKER_FAR, 50.0f))
-                            me->GetMotionMaster()->MovePoint(POINT_STALKER_FAR, stalker->GetPosition(), true);
-                        else if (Creature* stalker = me->FindNearestCreature(NPC_EVACUATION_STALKER_NEAR, 100.0f))
-                            me->GetMotionMaster()->MovePoint(POINT_STALKER_NEAR, stalker->GetPosition(), true);
-                        break;
-                    case EVENT_MOVE_TO_FAR_STALKER:
-                        if (Creature* stalker = me->FindNearestCreature(NPC_EVACUATION_STALKER_FAR, 500.0f))
-                            me->GetMotionMaster()->MovePoint(POINT_STALKER_FAR, stalker->GetPosition(), true);
-                        break;
-                    case EVENT_DESPAWN:
-                        me->DespawnOrUnsummon();
-                        break;
-                    default:
-                        break;
-                }
-            }
-        }
-        private:
-            EventMap _events;
-        };
+        DoMeleeAttackIfReady();
+    }
 
-        CreatureAI* GetAI(Creature* creature) const override
-        {
-            return new npc_frightened_citizenAI(creature);
-        }
+private:
+    EventMap _events;
+    ObjectGuid _summoner;
+    EvacuationDoor const* _door = nullptr;
+    bool _enraged = false;
 };
 
 /*######
@@ -1488,7 +1561,8 @@ void AddSC_gilneas_c1()
     RegisterCreatureAI(npc_panicked_citizen_runner);
     RegisterCreatureAI(npc_shadowy_figure);
     RegisterCreatureAI(npc_rampaging_worgen);
-    new npc_frightened_citizen();
+    RegisterCreatureAI(npc_frightened_citizen);
+    RegisterCreatureAI(npc_rampaging_worgen_evacuation);
     new npc_worgen_runt();
     new npc_josiah_avery();
     new npc_greymanes_horse();

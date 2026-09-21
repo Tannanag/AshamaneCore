@@ -1483,30 +1483,6 @@ private:
     bool _scattered = false;
 };
 
-const uint32 WorgenOrCitizen[] =
-{
-    34981, 35660, 35836
-};
-
-/// 195327
-class go_merchant_square_door : public GameObjectScript
-{
-public:
-    go_merchant_square_door() : GameObjectScript("go_merchant_square_door") { }
-
-    bool OnGossipHello(Player* player, GameObject* go) override
-    {
-        int Random = rand32() % (sizeof(WorgenOrCitizen) / sizeof(uint32));
-
-        if (go->GetGoType() == GAMEOBJECT_TYPE_GOOBER)
-        {
-            player->SummonCreature(WorgenOrCitizen[Random], go->GetPositionX(), go->GetPositionY(), go->GetPositionZ(), go->GetAngle(player), TEMPSUMMON_TIMED_DESPAWN, 30000);
-        }
-
-        return true;
-    }
-};
-
 void AddSC_gilneas_c1()
 {
     RegisterCreatureAI(npc_panicked_citizen_runner);
@@ -1518,5 +1494,4 @@ void AddSC_gilneas_c1()
     new npc_greymanes_horse();
     new npc_crowleys_horse();
     RegisterCreatureAI(npc_gilnean_crow);
-    new go_merchant_square_door();
 }

@@ -146,6 +146,7 @@ class TC_GAME_API GameObject : public WorldObject, public GridObject<GameObject>
             m_spellId = id;
         }
         uint32 GetSpellId() const { return m_spellId;}
+        SpellInfo const* GetSpellForLock(Player const* player) const;
 
         time_t GetRespawnTime() const { return m_respawnTime; }
         time_t GetRespawnTimeEx() const

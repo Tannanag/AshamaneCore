@@ -7543,6 +7543,11 @@ SpellCastResult Spell::CanOpenLock(uint32 effIndex, uint32 lockId, SkillType& sk
                     return SPELL_CAST_OK;
                 reqKey = true;
                 break;
+            case LOCK_KEY_SPELL:
+                if (m_spellInfo->Id == uint32(lockInfo->Index[j]))
+                    return SPELL_CAST_OK;
+                reqKey = true;
+                break;
                 // check key skill (only single first fit case can be)
             case LOCK_KEY_SKILL:
             {

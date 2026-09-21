@@ -294,12 +294,12 @@ private:
 // segment crosses a gap or drops down the roof - straight into a 2.5 s pause on the
 // edge, then leaps to a fixed landing at 16 yd/s with a 5 yd apex (a few short hops
 // arc 3 yd). Three land on a ledge and hop to the ground 3 s later.
-// On the ground a worgen is the plain fighter: aggressive, roams 5 yd at walk when
-// idle and enrages once below 30 %. It does not go for the Gilneas City Guards and
-// they (ReactorAI) do not go for it. Four work at the market stalls with the emote
-// from their creature_addon rows. One prowls a flat roof at (-1497, 1451) and never
-// comes down. A worgen whose spawn is in none of the tables is simply the plain
-// fighter.
+// On the ground a worgen is the plain fighter: aggressive, attacks the nearest
+// Gilneas City Guard within 15 yd every 3 s while out of combat, roams 5 yd at walk
+// when idle and enrages once below 30 %. Four work at the market stalls with the
+// emote from their creature_addon rows and never seek out a guard; they chase only
+// when hit. One prowls a flat roof at (-1497, 1451) and never comes down. A worgen
+// whose spawn is in none of the tables is simply the plain fighter.
 //
 // The ridge run and the leaps go out as raw splines: there is no ground path from a
 // roof. The run is a plain linear path and each leap a two-point parabola, the two
@@ -315,6 +315,7 @@ private:
 // Creature::Respawn resets it to aggressive before JustRespawned runs.
 enum RampagingWorgen
 {
+    NPC_GILNEAS_CITY_GUARD_170  = 34916,
     SPELL_ENRAGE                = 8599,
     SAY_ENRAGE                  = 0
 };
@@ -514,6 +515,7 @@ struct npc_rampaging_worgen : public ScriptedAI
     void Reset() override
     {
         _enraged = false;
+        _guardTimer = 3000;
         _walkTimer = 1000;
     }
 
@@ -550,6 +552,18 @@ struct npc_rampaging_worgen : public ScriptedAI
 
         if (_roofWalker && !me->IsInCombat())
             UpdateRoofWalk(diff);
+
+        if (!_stall && !_roofWalker && !me->IsInCombat())
+        {
+            if (_guardTimer <= diff)
+            {
+                _guardTimer = 3000;
+                if (Creature* guard = me->FindNearestCreature(NPC_GILNEAS_CITY_GUARD_170, 15.0f))
+                    AttackStart(guard);
+            }
+            else
+                _guardTimer -= diff;
+        }
 
         if (!UpdateVictim())
             return;
@@ -637,6 +651,7 @@ private:
                     me->SetHomePosition(me->GetPosition());
                     me->SetReactState(REACT_AGGRESSIVE);
                     me->GetMotionMaster()->MoveRandom(WANDER_DISTANCE);
+                    _guardTimer = 1;
                     break;
                 default:
                     break;
@@ -699,6 +714,7 @@ private:
     EventMap _events;
     RampagingWorgenRoute const* _route = nullptr;
     State _state = STATE_SPAWNED;
+    uint32 _guardTimer = 3000;
     uint32 _walkTimer = 1000;
     bool _stall = false;
     bool _roofWalker = false;

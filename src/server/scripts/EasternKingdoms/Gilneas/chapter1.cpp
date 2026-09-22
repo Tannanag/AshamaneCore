@@ -28,9 +28,11 @@
 #include "PassiveAI.h"
 #include "PhasingHandler.h"
 #include "ScriptedCreature.h"
+#include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellScript.h"
 #include "TemporarySummon.h"
+#include "Timer.h"
 #include "Vehicle.h"
 #include "WaypointManager.h"
 
@@ -907,200 +909,476 @@ private:
 ## Quest 14154 - By the Skin of his Teeth
 ######*/
 
-enum WorgenRunt
+// The prison roof. Crowley's aura 66894 on the player ticks five times over its 90 s
+// (on apply, every 29 s, and once more as it expires), and each tick puts one of
+// three things on the roofs at random: an Alpha 35167 that runs onto the cathedral
+// ledge and stands there for its 180 s, with a pack of seven runts down the house
+// roof; a runt 35188 that leaps straight from the cathedral peak onto the prison,
+// with a pack of nine runts on the cathedral roof and a tenth on the house roof; or
+// an Alpha 35170 that leaps from the cathedral roof onto the prison alone. A pack
+// comes with its leader only when that side's last pack is at least 45 s old, so
+// the same side twice in a row gets the leader alone. The tick's own summon spells
+// (66836, 66925, 66849) place their leader at a nearby-entry destination that has
+// nothing to resolve against on this core, so the leaders are summoned here at the
+// points the spells use. The 119 s to the quest credit is aura 68218, cast once by
+// 66894's first effect.
+//
+// Every runt runs its own spline along the roof to a jump-off and leaps from there:
+// the house leaps are fast and flat, the cathedral ones a 5 yd arc. Three of the
+// cathedral runts go down to the lower ledge and leap only 48 s after the pack. A
+// landed runt goes for the player who holds the aura; one that finds nobody wanders
+// the landing spot until killed, and is cleaned up here after five idle minutes.
+//
+// The three permanent roof spawns make the same arrival, so they share the AI: a
+// Bloodfang Bloodletter 35457 on the house roof and a runt on the cathedral roof
+// leap onto the prison and go for Crowley, and a runt from the roof south of the
+// prison leaps up onto it and wanders there. Their spawn rows carry no movement; the
+// route is keyed on the spawn point, found in the constructor for the grid load and
+// restarted by JustRespawned, as for the Rampaging Worgen above. The react state is
+// passive on the way, since Creature::Respawn resets it to aggressive.
+enum PrisonRoof
 {
-    EVENT_JUMP_TO_PRISON            = 1,
-    EVENT_AGGRO_PLAYER              = 2,
-    EVENT_FORCE_DESPAWN             = 3,
+    NPC_WORGEN_RUNT                 = 35456,
+    NPC_WORGEN_RUNT_PEAK            = 35188,
+    NPC_WORGEN_ALPHA_LEDGE          = 35167,
+    NPC_WORGEN_ALPHA_LEAPER         = 35170,
+    NPC_LORD_DARIUS_CROWLEY         = 35077,
 
-    PHASE_ROOF                      = 0,
-    PHASE_COMBAT                    = 1,
+    SAY_RUNT_FRENZY                 = 0,
 
-    WORGEN_ID_ROOF_1                = 0,
-    WORGEN_ID_ROOF_2                = 1,
-    WORGEN_ID_ROOF_3                = 2,
-    WORGEN_ID_ROOF_4                = 3,
-    WORGEN_ID_ROOF_5                = 4,
-    WORGEN_ID_ROOF_6                = 5,
-    WORGEN_ID_ROOF_7                = 6,
-
-    WORGEN_ID_CATHEDRAL_1           = 7,
-    WORGEN_ID_CATHEDRAL_2           = 8,
-    WORGEN_ID_CATHEDRAL_3           = 9,
-    WORGEN_ID_CATHEDRAL_4           = 10,
-    WORGEN_ID_CATHEDRAL_5           = 11,
-    WORGEN_ID_CATHEDRAL_6           = 12,
-    WORGEN_ID_CATHEDRAL_7           = 13,
-    WORGEN_ID_CATHEDRAL_8           = 14,
-    WORGEN_ID_CATHEDRAL_9           = 15,
-
-    NPC_WORGEN_RUNT_SPELL           = 35188,
+    ROUTE_HOUSE_FIRST               = 0,    // the seven of the house pack
+    ROUTE_CATHEDRAL_FIRST           = 7,    // the ten of the cathedral pack, the last one on the house roof
+    ROUTE_CATHEDRAL_LAST            = 16,
+    ROUTE_PEAK_RUNT                 = 17,
+    ROUTE_ALPHA_LEDGE               = 18,
+    ROUTE_ALPHA_LEAPER              = 19
+    // 20-22 belong to the permanent spawns and are found by spawn point
 };
 
-Position const runtSpellSummonJumpPos = { -1671.915f, 1446.734f, 52.28712f };
-
-class npc_worgen_runt : public CreatureScript
+enum PrisonRoofArrival
 {
-    public:
-        npc_worgen_runt() :  CreatureScript("npc_worgen_runt") { }
+    ARRIVAL_PLAYER,     // go for the player who summoned the pack
+    ARRIVAL_CROWLEY,    // go for Crowley
+    ARRIVAL_WANDER,     // wander the landing spot
+    ARRIVAL_STAND       // stand where the run ends
+};
 
-        struct npc_worgen_runtAI : public ScriptedAI
+struct PrisonRoofRoute
+{
+    Position spawn;
+    Movement::PointsArray nodes;    // the run to the jump-off, node 1 is the spawn point; empty for a leap from the spawn
+    Position leapTo;                // where the leap lands; speed 0 for no leap
+    float leapSpeed;
+    float leapApex;
+    uint32 holdMs;                  // wait at the jump-off before the leap
+    PrisonRoofArrival arrival;
+};
+
+PrisonRoofRoute const prisonRoofRoutes[] =
+{
+    // house pack
+    {
+        { -1729.345f, 1526.495f, 55.480f, 4.677f },
+        { { -1729.345f, 1526.495f, 55.480f }, { -1723.921f, 1525.982f, 55.633f }, { -1718.885f, 1525.880f, 55.898f }, { -1718.002f, 1516.054f, 55.365f }, { -1718.162f, 1512.458f, 55.416f }, { -1717.852f, 1508.871f, 55.641f }, { -1717.868f, 1507.030f, 55.781f }, { -1717.939f, 1498.912f, 56.208f }, { -1717.975f, 1494.827f, 56.341f }, { -1717.666f, 1491.978f, 56.466f }, { -1717.708f, 1491.591f, 56.513f } },
+        { -1694.03f, 1466.33f, 52.29f }, 40.0f, 1.84f, 0, ARRIVAL_PLAYER
+    },
+    {
+        { -1709.630f, 1527.464f, 56.861f, 4.677f },
+        { { -1709.630f, 1527.464f, 56.861f }, { -1713.971f, 1526.953f, 56.131f }, { -1718.249f, 1525.915f, 55.916f }, { -1718.002f, 1516.054f, 55.365f }, { -1718.162f, 1512.458f, 55.416f }, { -1717.852f, 1508.871f, 55.641f }, { -1717.866f, 1507.038f, 55.780f }, { -1717.928f, 1498.872f, 56.210f }, { -1717.947f, 1496.298f, 56.294f } },
+        { -1688.92f, 1455.69f, 52.29f }, 40.0f, 3.00f, 0, ARRIVAL_PLAYER
+    },
+    {
+        { -1717.750f, 1513.727f, 55.479f, 4.677f },
+        { { -1717.750f, 1513.727f, 55.479f }, { -1717.760f, 1512.465f, 55.416f }, { -1717.787f, 1508.872f, 55.641f }, { -1717.799f, 1507.277f, 55.748f }, { -1717.864f, 1498.657f, 56.220f }, { -1717.887f, 1495.557f, 56.317f } },
+        { -1699.46f, 1468.43f, 52.29f }, 40.0f, 1.65f, 0, ARRIVAL_PLAYER
+    },
+    {
+        { -1724.719f, 1526.731f, 55.662f, 4.677f },
+        { { -1724.719f, 1526.731f, 55.662f }, { -1722.337f, 1526.383f, 55.703f }, { -1718.885f, 1525.880f, 55.898f }, { -1718.002f, 1516.054f, 55.365f }, { -1718.162f, 1512.458f, 55.416f }, { -1717.852f, 1508.871f, 55.641f }, { -1717.845f, 1507.113f, 55.776f }, { -1717.810f, 1498.482f, 56.229f }, { -1717.793f, 1494.123f, 56.371f } },
+        { -1697.73f, 1469.52f, 52.29f }, 40.0f, 1.53f, 0, ARRIVAL_PLAYER
+    },
+    {
+        { -1713.974f, 1526.625f, 56.220f, 4.677f },
+        { { -1713.974f, 1526.625f, 56.220f }, { -1718.249f, 1525.915f, 55.916f }, { -1718.002f, 1516.054f, 55.365f }, { -1718.162f, 1512.458f, 55.416f }, { -1717.852f, 1508.871f, 55.641f }, { -1717.891f, 1506.948f, 55.785f }, { -1718.047f, 1499.267f, 56.190f }, { -1718.125f, 1495.405f, 56.319f }, { -1717.693f, 1492.178f, 56.457f } },
+        { -1701.65f, 1470.94f, 52.29f }, 40.0f, 1.10f, 0, ARRIVAL_PLAYER
+    },
+    {
+        { -1718.104f, 1524.071f, 55.816f, 4.677f },
+        { { -1718.104f, 1524.071f, 55.816f }, { -1718.125f, 1516.053f, 55.363f }, { -1718.134f, 1512.459f, 55.416f }, { -1718.143f, 1508.866f, 55.641f }, { -1718.151f, 1506.013f, 55.831f }, { -1718.167f, 1499.665f, 56.170f }, { -1718.172f, 1497.578f, 56.243f } },
+        { -1693.91f, 1468.46f, 52.29f }, 40.0f, 2.19f, 0, ARRIVAL_PLAYER
+    },
+    {
+        { -1718.262f, 1518.557f, 55.560f, 4.677f },
+        { { -1718.262f, 1518.557f, 55.560f }, { -1718.073f, 1516.100f, 55.746f }, { -1718.073f, 1512.350f, 55.746f }, { -1718.073f, 1508.850f, 55.996f }, { -1718.073f, 1506.350f, 55.996f }, { -1718.073f, 1501.100f, 56.246f }, { -1717.823f, 1496.850f, 56.496f }, { -1717.883f, 1492.643f, 56.433f } },
+        { -1697.30f, 1464.65f, 52.29f }, 40.0f, 1.85f, 0, ARRIVAL_PLAYER
+    },
+    // cathedral pack
+    {
+        { -1618.054f, 1489.644f, 68.452f, 4.677f },
+        { { -1618.054f, 1489.644f, 68.452f }, { -1623.286f, 1487.054f, 70.163f }, { -1624.036f, 1486.804f, 70.413f }, { -1629.536f, 1484.304f, 72.663f }, { -1631.036f, 1483.554f, 73.163f }, { -1632.036f, 1483.054f, 73.163f }, { -1636.536f, 1480.804f, 68.663f }, { -1637.786f, 1480.054f, 67.663f }, { -1638.536f, 1479.804f, 66.913f }, { -1639.017f, 1479.465f, 66.375f } },
+        { -1681.57f, 1455.77f, 52.29f }, 16.0f, 5.00f, 0, ARRIVAL_PLAYER
+    },
+    {
+        { -1625.620f, 1487.033f, 71.278f, 4.677f },
+        { { -1625.620f, 1487.033f, 71.278f }, { -1632.201f, 1484.226f, 74.387f }, { -1634.451f, 1483.476f, 72.887f }, { -1635.701f, 1482.976f, 70.887f }, { -1639.282f, 1481.420f, 66.996f } },
+        { -1677.47f, 1454.94f, 52.29f }, 16.0f, 5.00f, 0, ARRIVAL_PLAYER
+    },
+    {
+        { -1622.665f, 1489.818f, 71.038f, 4.677f },
+        { { -1622.665f, 1489.818f, 71.038f }, { -1623.385f, 1489.305f, 71.265f }, { -1624.385f, 1488.555f, 71.515f }, { -1630.135f, 1484.305f, 73.265f }, { -1631.135f, 1483.555f, 73.265f }, { -1631.885f, 1483.055f, 73.015f }, { -1635.606f, 1480.292f, 68.992f } },
+        { -1677.43f, 1450.77f, 52.29f }, 16.0f, 5.00f, 0, ARRIVAL_PLAYER
+    },
+    {
+        { -1622.424f, 1483.882f, 67.674f, 4.677f },
+        { { -1622.424f, 1483.882f, 67.674f }, { -1623.139f, 1483.600f, 68.579f }, { -1624.639f, 1483.350f, 69.329f }, { -1628.889f, 1482.100f, 71.079f }, { -1629.889f, 1481.850f, 71.579f }, { -1631.889f, 1481.600f, 71.579f }, { -1637.639f, 1480.100f, 67.579f }, { -1638.139f, 1479.850f, 67.329f }, { -1638.639f, 1479.600f, 66.829f }, { -1639.354f, 1479.318f, 65.983f } },
+        { -1672.56f, 1448.06f, 52.29f }, 16.0f, 5.00f, 0, ARRIVAL_PLAYER
+    },
+    {
+        { -1630.399f, 1481.660f, 71.415f, 4.677f },
+        { { -1630.399f, 1481.660f, 71.415f }, { -1632.203f, 1481.123f, 71.594f }, { -1639.006f, 1478.586f, 65.773f } },
+        { -1677.66f, 1450.93f, 52.29f }, 16.0f, 5.00f, 0, ARRIVAL_PLAYER
+    },
+    {
+        { -1631.979f, 1491.585f, 71.115f, 4.677f },
+        { { -1631.979f, 1491.585f, 71.115f }, { -1634.040f, 1488.999f, 72.055f }, { -1635.040f, 1487.749f, 72.305f }, { -1635.290f, 1487.499f, 72.305f }, { -1636.290f, 1485.999f, 71.805f }, { -1640.601f, 1480.913f, 65.494f } },
+        { -1669.81f, 1442.34f, 52.29f }, 16.0f, 5.00f, 0, ARRIVAL_PLAYER
+    },
+    // the three that go down to the lower ledge and leap 48 s after the pack
+    {
+        { -1627.273f, 1499.689f, 68.894f, 4.677f },
+        { { -1627.273f, 1499.689f, 68.894f }, { -1639.32f, 1475.43f, 61.18f } },
+        { -1674.15f, 1448.90f, 52.29f }, 16.0f, 5.00f, 45000, ARRIVAL_PLAYER
+    },
+    {
+        { -1634.344f, 1491.300f, 70.101f, 4.677f },
+        { { -1634.344f, 1491.300f, 70.101f }, { -1635.98f, 1472.67f, 61.19f } },
+        { -1683.13f, 1455.39f, 52.29f }, 16.0f, 5.00f, 45000, ARRIVAL_PLAYER
+    },
+    {
+        { -1638.570f, 1489.736f, 68.553f, 4.677f },
+        { { -1638.570f, 1489.736f, 68.553f }, { -1641.00f, 1475.01f, 61.19f } },
+        { -1677.71f, 1452.20f, 52.29f }, 16.0f, 5.00f, 45000, ARRIVAL_PLAYER
+    },
+    // the cathedral pack's tenth, on the house roof
+    {
+        { -1720.653f, 1526.708f, 55.911f, 4.997f },
+        { { -1720.653f, 1526.708f, 55.821f }, { -1720.508f, 1526.215f, 55.834f }, { -1718.885f, 1525.871f, 55.880f }, { -1718.006f, 1516.043f, 55.354f }, { -1718.162f, 1512.453f, 55.404f }, { -1717.866f, 1508.866f, 55.632f }, { -1717.867f, 1507.063f, 55.756f }, { -1718.053f, 1500.773f, 56.143f }, { -1717.709f, 1496.690f, 56.249f }, { -1717.990f, 1491.962f, 56.464f }, { -1717.950f, 1489.967f, 56.704f } },
+        { -1690.77f, 1456.38f, 52.29f }, 40.0f, 2.84f, 0, ARRIVAL_PLAYER
+    },
+    // the runt 35188 from the cathedral peak
+    {
+        { -1636.08f, 1482.13f, 71.45f, 4.081f },
+        { },
+        { -1671.915f, 1446.734f, 52.287f }, 14.4f, 7.08f, 0, ARRIVAL_PLAYER
+    },
+    // the Alpha 35167 that runs onto the cathedral ledge
+    {
+        { -1619.29f, 1510.86f, 67.52f, 3.919f },
+        { { -1619.29f, 1510.86f, 67.14f }, { -1619.77f, 1510.38f, 67.16f }, { -1622.37f, 1507.82f, 67.06f }, { -1623.55f, 1506.66f, 67.16f }, { -1625.69f, 1504.55f, 67.06f }, { -1626.43f, 1503.83f, 68.17f }, { -1627.14f, 1503.12f, 67.13f }, { -1634.70f, 1495.68f, 67.44f }, { -1635.11f, 1495.28f, 68.18f }, { -1635.55f, 1494.85f, 67.53f }, { -1637.90f, 1492.53f, 67.38f }, { -1638.98f, 1491.47f, 67.55f }, { -1639.32f, 1491.14f, 67.35f } },
+        { }, 0.0f, 0.0f, 0, ARRIVAL_STAND
+    },
+    // the Alpha 35170 that leaps from the cathedral roof
+    {
+        { -1607.93f, 1499.38f, 68.81f, 3.979f },
+        { },
+        { -1655.80f, 1432.00f, 52.29f }, 16.0f, 23.2f, 0, ARRIVAL_PLAYER
+    },
+    // permanent spawns: the cathedral-roof runt
+    {
+        { -1611.757f, 1493.896f, 67.437f, 4.677f },
+        { { -1611.757f, 1493.896f, 67.437f }, { -1615.192f, 1492.120f, 68.221f }, { -1623.192f, 1487.620f, 70.471f }, { -1624.192f, 1487.120f, 70.721f }, { -1629.692f, 1484.370f, 72.971f }, { -1630.942f, 1483.620f, 73.221f }, { -1631.942f, 1483.120f, 73.221f }, { -1637.192f, 1480.370f, 67.971f }, { -1638.442f, 1479.620f, 66.971f }, { -1639.192f, 1479.370f, 66.221f }, { -1639.628f, 1478.843f, 65.506f } },
+        { -1677.14f, 1454.62f, 52.29f }, 16.0f, 5.00f, 0, ARRIVAL_CROWLEY
+    },
+    // the runt from the roof south of the prison
+    {
+        { -1647.20f, 1357.11f, 51.18f, 1.568f },
+        { { -1647.20f, 1357.11f, 51.18f }, { -1647.18f, 1363.13f, 50.58f }, { -1647.17f, 1367.02f, 50.44f }, { -1647.16f, 1370.52f, 50.63f }, { -1647.15f, 1373.99f, 51.15f }, { -1647.14f, 1377.05f, 51.00f }, { -1647.31f, 1377.37f, 51.37f }, { -1649.06f, 1380.62f, 51.62f }, { -1652.06f, 1382.37f, 52.12f }, { -1652.95f, 1382.65f, 52.25f } },
+        { -1672.11f, 1395.95f, 52.29f }, 16.0f, 5.00f, 0, ARRIVAL_WANDER
+    },
+    // the Bloodfang Bloodletter on the house roof
+    {
+        { -1718.165f, 1521.936f, 55.717f, 4.732f },
+        { { -1718.165f, 1521.936f, 55.717f }, { -1718.047f, 1516.043f, 55.353f }, { -1717.975f, 1512.457f, 55.404f }, { -1717.903f, 1508.864f, 55.632f }, { -1717.867f, 1507.065f, 55.752f }, { -1717.741f, 1500.762f, 56.144f }, { -1717.672f, 1497.330f, 56.232f } },
+        { -1681.76f, 1452.84f, 52.29f }, 16.0f, 5.00f, 0, ARRIVAL_CROWLEY
+    }
+};
+
+struct npc_prison_roof_worgen : public ScriptedAI
+{
+    npc_prison_roof_worgen(Creature* creature) : ScriptedAI(creature)
+    {
+        if (me->IsSummon())
         {
-            npc_worgen_runtAI(Creature* creature) : ScriptedAI(creature)
-            {
-                Initialize();
-            }
-
-            void Initialize()
-            {
-                _worgenID = 0;
-                _wayPointCounter = 0;
-                _jumped = false;
-                _playerGuid = ObjectGuid::Empty;
-            }
-
-            void EnterCombat(Unit* /*who*/) override
-            {
-                _events.SetPhase(PHASE_COMBAT);
-            }
-
-            void IsSummonedBy(Unit* summoner) override
-            {
-                me->setActive(true); // we are in a phased and cut off map so we're fine to use that here
-                _events.SetPhase(PHASE_ROOF);
-                _events.ScheduleEvent(EVENT_FORCE_DESPAWN, Seconds(70), 0, PHASE_ROOF);
-                _playerGuid = summoner->GetGUID();
-                if (me->GetEntry() == NPC_WORGEN_RUNT_SPELL)
-                    me->GetMotionMaster()->MoveJump(runtSpellSummonJumpPos, 16.0f, 4.371286f);
-            }
-
-            void DoAction(int32 action) override
-            {
-                _worgenID = action;
-                switch (_worgenID) // ugly as fuck but needed for individual controls
-                {
-                    // House roof cases
-                    case WORGEN_ID_ROOF_1:
-                        _wayPointCounter = runtHousePathSize1;
-                        me->GetMotionMaster()->MoveSmoothPath(runtHousePathSize1, worgenRuntHousePath1, runtHousePathSize1);
-                        break;
-                    case WORGEN_ID_ROOF_2:
-                        _wayPointCounter = runtHousePathSize2;
-                        me->GetMotionMaster()->MoveSmoothPath(runtHousePathSize2, worgenRuntHousePath2, runtHousePathSize2);
-                        break;
-                    case WORGEN_ID_ROOF_3:
-                        _wayPointCounter = runtHousePathSize3;
-                        me->GetMotionMaster()->MoveSmoothPath(runtHousePathSize3, worgenRuntHousePath3, runtHousePathSize3);
-                        break;
-                    case WORGEN_ID_ROOF_4:
-                        _wayPointCounter = runtHousePathSize4;
-                        me->GetMotionMaster()->MoveSmoothPath(runtHousePathSize4, worgenRuntHousePath4, runtHousePathSize4);
-                        break;
-                    case WORGEN_ID_ROOF_5:
-                        _wayPointCounter = runtHousePathSize5;
-                        me->GetMotionMaster()->MoveSmoothPath(runtHousePathSize5, worgenRuntHousePath5, runtHousePathSize5);
-                        break;
-                    case WORGEN_ID_ROOF_6:
-                        _wayPointCounter = runtHousePathSize6;
-                        me->GetMotionMaster()->MoveSmoothPath(runtHousePathSize6, worgenRuntHousePath6, runtHousePathSize6);
-                        break;
-                    case WORGEN_ID_ROOF_7:
-                        _wayPointCounter = runtHousePathSize7;
-                        me->GetMotionMaster()->MoveSmoothPath(runtHousePathSize7, worgenRuntHousePath7, runtHousePathSize7);
-                        break;
-                    // Cathedral cases
-                    case WORGEN_ID_CATHEDRAL_1:
-                        _wayPointCounter = runtCathedralPathSize1;
-                        me->GetMotionMaster()->MoveSmoothPath(runtCathedralPathSize1, worgenRuntCathedralPath1, runtCathedralPathSize1);
-                        break;
-                    case WORGEN_ID_CATHEDRAL_2:
-                        _wayPointCounter = runtCathedralPathSize2;
-                        me->GetMotionMaster()->MoveSmoothPath(runtCathedralPathSize2, worgenRuntCathedralPath1, runtCathedralPathSize2);
-                        break;
-                    case WORGEN_ID_CATHEDRAL_3:
-                        _wayPointCounter = runtCathedralPathSize3;
-                        me->GetMotionMaster()->MoveSmoothPath(runtCathedralPathSize3, worgenRuntCathedralPath1, runtCathedralPathSize3);
-                        break;
-                    case WORGEN_ID_CATHEDRAL_4:
-                        _wayPointCounter = runtCathedralPathSize4;
-                        me->GetMotionMaster()->MoveSmoothPath(runtCathedralPathSize4, worgenRuntCathedralPath1, runtCathedralPathSize4);
-                        break;
-                    case WORGEN_ID_CATHEDRAL_5:
-                        _wayPointCounter = runtCathedralPathSize5;
-                        me->GetMotionMaster()->MoveSmoothPath(runtCathedralPathSize5, worgenRuntCathedralPath1, runtCathedralPathSize5);
-                        break;
-                    case WORGEN_ID_CATHEDRAL_6:
-                        _wayPointCounter = runtCathedralPathSize6;
-                        me->GetMotionMaster()->MoveSmoothPath(runtCathedralPathSize6, worgenRuntCathedralPath1, runtCathedralPathSize6);
-                        break;
-                    case WORGEN_ID_CATHEDRAL_7:
-                        _wayPointCounter = runtCathedralPathSize7;
-                        me->GetMotionMaster()->MoveSmoothPath(runtCathedralPathSize7, worgenRuntCathedralPath1, runtCathedralPathSize7);
-                        break;
-                    case WORGEN_ID_CATHEDRAL_8:
-                        _wayPointCounter = runtCathedralPathSize8;
-                        me->GetMotionMaster()->MoveSmoothPath(runtCathedralPathSize8, worgenRuntCathedralPath1, runtCathedralPathSize8);
-                        break;
-                }
-            }
-
-            void JustDied(Unit* /*killer*/) override
-            {
-                me->DespawnOrUnsummon(Seconds(5));
-            }
-
-            void MovementInform(uint32 type, uint32 pointId) override
-            {
-                if (type == EFFECT_MOTION_TYPE && pointId == _wayPointCounter && !_jumped)
-                {
-                    _jumped = true;
-                    _events.ScheduleEvent(EVENT_JUMP_TO_PRISON, Milliseconds(1));
-                }
-            }
-
-            void UpdateAI(uint32 diff) override
-            {
-                if (!UpdateVictim() && !_events.IsInPhase(PHASE_ROOF))
-                    return;
-
-                _events.Update(diff);
-
-                while (uint32 eventId = _events.ExecuteEvent())
-                {
-                    switch(eventId)
-                    {
-                        case EVENT_FORCE_DESPAWN:
-                            me->DespawnOrUnsummon();
-                            break;
-                        case EVENT_JUMP_TO_PRISON:
-                            me->GetMotionMaster()->MoveJump(worgenRuntJumpPos[_worgenID], 16.0f, _worgenID < WORGEN_ID_CATHEDRAL_1 ? 19.2911f : frand(3.945607f, 4.852813f));
-                            me->SetHomePosition(worgenRuntJumpPos[_worgenID]);
-                            _events.ScheduleEvent(EVENT_AGGRO_PLAYER, Seconds(2));
-                            break;
-                        case EVENT_AGGRO_PLAYER:
-                            if (Unit* player = ObjectAccessor::GetPlayer(*me, _playerGuid))
-                                if (me->IsAIEnabled && me->GetHomePosition().IsInDist(player, 100.0f))
-                                    me->AI()->AttackStart(player);
-                            break;
-                        default:
-                            break;
-                    }
-                }
-
-                DoMeleeAttackIfReady();
-            }
-        private:
-            uint32 _worgenID;
-            uint32 _wayPointCounter;
-            bool _jumped;
-            ObjectGuid _playerGuid;
-            EventMap _events;
-        };
-
-        CreatureAI* GetAI(Creature* creature) const
-        {
-            return new npc_worgen_runtAI(creature);
+            me->SetReactState(REACT_PASSIVE);
+            _state = STATE_WAIT_ROUTE;      // the summoner hands the route over in DoAction
+            return;
         }
+
+        Position const& home = me->GetHomePosition();
+        for (PrisonRoofRoute const& route : prisonRoofRoutes)
+            if (home.GetExactDist(&route.spawn) < 2.0f)
+                _route = &route;
+        _state = _route ? STATE_SPAWNED : STATE_ACTIVE;
+    }
+
+    void Reset() override
+    {
+        _enraged = false;
+    }
+
+    void JustRespawned() override
+    {
+        _events.Reset();
+        _state = _route ? STATE_SPAWNED : STATE_ACTIVE;
+    }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        _summoner = summoner->GetGUID();
+        if (me->GetEntry() == NPC_WORGEN_ALPHA_LEDGE)
+            _events.ScheduleEvent(EVENT_EXPIRE, 180s);
+    }
+
+    void DoAction(int32 route) override
+    {
+        if (route < 0 || route >= int32(std::size(prisonRoofRoutes)))
+            return;
+
+        _route = &prisonRoofRoutes[route];
+        _state = STATE_SPAWNED;
+    }
+
+    void DamageTaken(Unit* /*attacker*/, uint32& damage) override
+    {
+        if (_enraged || (me->GetEntry() != NPC_WORGEN_RUNT && me->GetEntry() != NPC_WORGEN_RUNT_PEAK) || !me->HealthBelowPctDamaged(10, damage))
+            return;
+
+        _enraged = true;
+        DoCastSelf(SPELL_ENRAGE);
+        Talk(SAY_RUNT_FRENZY);
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        me->DespawnOrUnsummon(6s);
+    }
+
+    void JustReachedHome() override
+    {
+        if (_state == STATE_ACTIVE && _route && _route->arrival != ARRIVAL_STAND)
+            me->GetMotionMaster()->MoveRandom(WANDER_DISTANCE);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _events.Update(diff);
+
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_EXPIRE:
+                    me->KillSelf();
+                    break;
+                case EVENT_IDLE_DESPAWN:
+                    if (me->IsInCombat())
+                        _events.ScheduleEvent(EVENT_IDLE_DESPAWN, 1min);
+                    else
+                        me->DespawnOrUnsummon();
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        if (_state != STATE_ACTIVE)
+        {
+            UpdateArrival(diff);
+            return;
+        }
+
+        if (!UpdateVictim())
+            return;
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    enum State
+    {
+        STATE_WAIT_ROUTE,
+        STATE_SPAWNED,
+        STATE_RUN,
+        STATE_HOLD,
+        STATE_LEAP,
+        STATE_ACTIVE
+    };
+
+    void UpdateArrival(uint32 diff)
+    {
+        switch (_state)
+        {
+            case STATE_SPAWNED:
+                me->SetReactState(REACT_PASSIVE);
+                if (_route->nodes.size() > 1)
+                {
+                    Movement::MoveSplineInit init(me);
+                    init.MovebyPath(_route->nodes);
+                    init.Launch();
+                    _state = STATE_RUN;
+                }
+                else
+                {
+                    _timer = _route->holdMs;
+                    _state = STATE_HOLD;
+                }
+                break;
+            case STATE_RUN:
+                if (!me->movespline->Finalized())
+                    break;
+                _timer = _route->holdMs;
+                _state = STATE_HOLD;
+                break;
+            case STATE_HOLD:
+                if (_timer > diff)
+                {
+                    _timer -= diff;
+                    break;
+                }
+                if (_route->leapSpeed > 0.0f)
+                {
+                    Movement::MoveSplineInit init(me);
+                    init.MoveTo(_route->leapTo.GetPositionX(), _route->leapTo.GetPositionY(), _route->leapTo.GetPositionZ(), false);
+                    init.SetParabolic(_route->leapApex, 0.0f);
+                    init.SetVelocity(_route->leapSpeed);
+                    init.Launch();
+                    _state = STATE_LEAP;
+                }
+                else
+                    Land();
+                break;
+            case STATE_LEAP:
+                if (me->movespline->Finalized())
+                    Land();
+                break;
+            default:
+                break;
+        }
+    }
+
+    void Land()
+    {
+        _state = STATE_ACTIVE;
+        me->SetHomePosition(me->GetPosition());
+        me->SetReactState(REACT_AGGRESSIVE);
+
+        switch (_route->arrival)
+        {
+            case ARRIVAL_PLAYER:
+                if (Player* player = ObjectAccessor::GetPlayer(*me, _summoner))
+                    if (player->IsAlive() && me->IsWithinDist(player, 100.0f))
+                        AttackStart(player);
+                if (!me->GetVictim())
+                    me->GetMotionMaster()->MoveRandom(WANDER_DISTANCE);
+                _events.ScheduleEvent(EVENT_IDLE_DESPAWN, 5min);
+                break;
+            case ARRIVAL_CROWLEY:
+                if (Creature* crowley = me->FindNearestCreature(NPC_LORD_DARIUS_CROWLEY, 60.0f))
+                    AttackStart(crowley);
+                else
+                    me->GetMotionMaster()->MoveRandom(WANDER_DISTANCE);
+                break;
+            case ARRIVAL_WANDER:
+                me->GetMotionMaster()->MoveRandom(WANDER_DISTANCE);
+                break;
+            case ARRIVAL_STAND:
+                me->SetReactState(REACT_DEFENSIVE);
+                break;
+        }
+    }
+
+    static constexpr uint32 EVENT_EXPIRE = 1;
+    static constexpr uint32 EVENT_IDLE_DESPAWN = 2;
+    static constexpr float WANDER_DISTANCE = 5.0f;
+
+    EventMap _events;
+    PrisonRoofRoute const* _route = nullptr;
+    State _state = STATE_ACTIVE;
+    ObjectGuid _summoner;
+    uint32 _timer = 0;
+    bool _enraged = false;
+};
+
+// 66894 Gilneas Prison Periodic, on the player from Crowley's 66914 at the accept.
+class spell_gilneas_prison_periodic : public AuraScript
+{
+    PrepareAuraScript(spell_gilneas_prison_periodic);
+
+    void HandleApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        Tick();
+    }
+
+    void HandlePeriodic(AuraEffect const* /*aurEff*/)
+    {
+        PreventDefaultAction();
+        Tick();
+    }
+
+    void HandleRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (GetTargetApplication()->GetRemoveMode() == AURA_REMOVE_BY_EXPIRE)
+            Tick();
+    }
+
+    void Tick()
+    {
+        Unit* player = GetTarget();
+        switch (urand(0, 2))
+        {
+            case 0:
+                Summon(player, NPC_WORGEN_ALPHA_LEDGE, ROUTE_ALPHA_LEDGE);
+                if (PackDue(_lastHousePack))
+                    for (uint32 route = ROUTE_HOUSE_FIRST; route < ROUTE_CATHEDRAL_FIRST; ++route)
+                        Summon(player, NPC_WORGEN_RUNT, route);
+                break;
+            case 1:
+                Summon(player, NPC_WORGEN_RUNT_PEAK, ROUTE_PEAK_RUNT);
+                if (PackDue(_lastCathedralPack))
+                    for (uint32 route = ROUTE_CATHEDRAL_FIRST; route <= ROUTE_CATHEDRAL_LAST; ++route)
+                        Summon(player, NPC_WORGEN_RUNT, route);
+                break;
+            default:
+                Summon(player, NPC_WORGEN_ALPHA_LEAPER, ROUTE_ALPHA_LEAPER);
+                break;
+        }
+    }
+
+    static void Summon(Unit* player, uint32 entry, uint32 route)
+    {
+        if (Creature* worgen = player->SummonCreature(entry, prisonRoofRoutes[route].spawn))
+            worgen->AI()->DoAction(route);
+    }
+
+    static bool PackDue(uint32& lastPack)
+    {
+        if (lastPack && GetMSTimeDiffToNow(lastPack) < PACK_GATE)
+            return false;
+        lastPack = getMSTime();
+        return true;
+    }
+
+    void Register() override
+    {
+        AfterEffectApply += AuraEffectApplyFn(spell_gilneas_prison_periodic::HandleApply, EFFECT_2, SPELL_AURA_PERIODIC_TRIGGER_SPELL, AURA_EFFECT_HANDLE_REAL);
+        OnEffectPeriodic += AuraEffectPeriodicFn(spell_gilneas_prison_periodic::HandlePeriodic, EFFECT_2, SPELL_AURA_PERIODIC_TRIGGER_SPELL);
+        AfterEffectRemove += AuraEffectRemoveFn(spell_gilneas_prison_periodic::HandleRemove, EFFECT_2, SPELL_AURA_PERIODIC_TRIGGER_SPELL, AURA_EFFECT_HANDLE_REAL);
+    }
+
+    static constexpr uint32 PACK_GATE = 45000;
+
+    uint32 _lastHousePack = 0;
+    uint32 _lastCathedralPack = 0;
 };
 
 /*######
@@ -1563,7 +1841,8 @@ void AddSC_gilneas_c1()
     RegisterCreatureAI(npc_rampaging_worgen);
     RegisterCreatureAI(npc_frightened_citizen);
     RegisterCreatureAI(npc_rampaging_worgen_evacuation);
-    new npc_worgen_runt();
+    RegisterCreatureAI(npc_prison_roof_worgen);
+    RegisterAuraScript(spell_gilneas_prison_periodic);
     new npc_josiah_avery();
     new npc_greymanes_horse();
     new npc_crowleys_horse();

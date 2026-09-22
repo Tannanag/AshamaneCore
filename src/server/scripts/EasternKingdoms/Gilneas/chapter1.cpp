@@ -929,10 +929,11 @@ private:
 // landed runt goes for the player who holds the aura; one that finds nobody wanders
 // the landing spot until killed, and is cleaned up here after five idle minutes.
 //
-// The three permanent roof spawns make the same arrival, so they share the AI: a
+// The four permanent roof spawns make the same arrival, so they share the AI: a
 // Bloodfang Bloodletter 35457 on the house roof and a runt on the cathedral roof
-// leap onto the prison and go for Crowley, and a runt from the roof south of the
-// prison leaps up onto it and wanders there. Their spawn rows carry no movement; the
+// leap onto the prison and go for Crowley, a runt from the roof south of the
+// prison leaps up onto it and wanders there, and a Bloodfang Worgen 35118 runs the
+// roof north-west of the prison and leaps down onto it. Their spawn rows carry no movement; the
 // route is keyed on the spawn point, found in the constructor for the grid load and
 // restarted by JustRespawned, as for the Rampaging Worgen above. The react state is
 // passive on the way, since Creature::Respawn resets it to aggressive.
@@ -943,6 +944,7 @@ enum PrisonRoof
     NPC_WORGEN_ALPHA_LEDGE          = 35167,
     NPC_WORGEN_ALPHA_LEAPER         = 35170,
     NPC_LORD_DARIUS_CROWLEY         = 35077,
+    NPC_BLOODFANG_WORGEN            = 35118,
 
     SAY_RUNT_FRENZY                 = 0,
 
@@ -952,7 +954,7 @@ enum PrisonRoof
     ROUTE_PEAK_RUNT                 = 17,
     ROUTE_ALPHA_LEDGE               = 18,
     ROUTE_ALPHA_LEAPER              = 19
-    // 20-22 belong to the permanent spawns and are found by spawn point
+    // 20-23 belong to the permanent spawns and are found by spawn point
 };
 
 enum PrisonRoofArrival
@@ -1100,6 +1102,12 @@ PrisonRoofRoute const prisonRoofRoutes[] =
         { -1718.165f, 1521.936f, 55.717f, 4.732f },
         { { -1718.165f, 1521.936f, 55.717f }, { -1718.047f, 1516.043f, 55.353f }, { -1717.975f, 1512.457f, 55.404f }, { -1717.903f, 1508.864f, 55.632f }, { -1717.867f, 1507.065f, 55.752f }, { -1717.741f, 1500.762f, 56.144f }, { -1717.672f, 1497.330f, 56.232f } },
         { -1681.76f, 1452.84f, 52.29f }, 16.0f, 5.00f, 0, ARRIVAL_CROWLEY
+    },
+    // the Bloodfang Worgen on the roof north-west of the prison
+    {
+        { -1747.24f, 1489.73f, 56.73f, 4.713f },
+        { { -1747.238f, 1489.733f, 56.733f }, { -1747.237f, 1486.440f, 56.181f }, { -1747.235f, 1480.558f, 55.710f }, { -1747.234f, 1477.436f, 55.589f }, { -1747.233f, 1473.846f, 55.493f }, { -1747.193f, 1468.304f, 55.480f }, { -1747.193f, 1463.304f, 55.480f }, { -1747.193f, 1459.804f, 56.480f }, { -1747.193f, 1455.554f, 55.480f }, { -1747.151f, 1453.983f, 55.245f } },
+        { -1740.22f, 1432.11f, 52.29f }, 16.0f, 5.00f, 0, ARRIVAL_WANDER
     }
 };
 
@@ -1150,7 +1158,11 @@ struct npc_prison_roof_worgen : public ScriptedAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        if (_enraged || (me->GetEntry() != NPC_WORGEN_RUNT && me->GetEntry() != NPC_WORGEN_RUNT_PEAK) || !me->HealthBelowPctDamaged(10, damage))
+        if (_enraged || (me->GetEntry() != NPC_WORGEN_RUNT && me->GetEntry() != NPC_WORGEN_RUNT_PEAK && me->GetEntry() != NPC_BLOODFANG_WORGEN))
+            return;
+
+        // the runts frenzy at 10%, the ambient Bloodfang keeps its own 30%
+        if (!me->HealthBelowPctDamaged(me->GetEntry() == NPC_BLOODFANG_WORGEN ? 30 : 10, damage))
             return;
 
         _enraged = true;

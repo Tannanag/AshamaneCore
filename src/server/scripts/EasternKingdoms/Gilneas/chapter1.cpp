@@ -1408,12 +1408,10 @@ enum TheRebelLordsArsena
     SPELL_COSMETIC_ATTACK   = 42880,
     SPELL_PULL_TO           = 67357,
 
-    EVENT_COSMETIC_ATTACK   = 1,
-    EVENT_JUMP_TO_PLAYER,
+    EVENT_PULL_PLAYER       = 1,
+    EVENT_COSMETIC_ATTACK,
     EVENT_SHOOT_JOSIAH
 };
-
-Position const josiahJumpPos = { -1796.63f, 1427.73f, 12.4624f };
 
 class npc_josiah_avery : public CreatureScript
 {
@@ -1429,12 +1427,15 @@ class npc_josiah_avery : public CreatureScript
                 PhasingHandler::AddPhase(me, PHASE_ID_SUMMON, true);
                 PhasingHandler::AddPhase(me, PHASE_ID_WOUND, true);
                 _playerGuid = summoner->GetGUID();
-                _events.ScheduleEvent(EVENT_COSMETIC_ATTACK, Milliseconds(500));
+                me->SetFacingToObject(summoner);
+                _events.ScheduleEvent(EVENT_PULL_PLAYER, Milliseconds(50));
+                _events.ScheduleEvent(EVENT_COSMETIC_ATTACK, Milliseconds(350));
+                _events.ScheduleEvent(EVENT_SHOOT_JOSIAH, Milliseconds(1160));
             }
 
             void JustDied(Unit* /*killer*/) override
             {
-                me->DespawnOrUnsummon(Seconds(5));
+                me->DespawnOrUnsummon(Seconds(15));
             }
 
             void UpdateAI(uint32 diff) override
@@ -1445,22 +1446,19 @@ class npc_josiah_avery : public CreatureScript
                 {
                     switch(eventId)
                     {
-                        case EVENT_COSMETIC_ATTACK:
+                        case EVENT_PULL_PLAYER:
+                            // the trigger standing at Lorna's side pulls the player away from the bite
                             if (Player* player = ObjectAccessor::GetPlayer(*me, _playerGuid))
-                            {
-                                DoCast(player, SPELL_COSMETIC_ATTACK);
                                 if (Creature* lorna = me->FindNearestCreature(NPC_LORNA_CROWLEY, 30.0f, true))
                                     if (Creature* labTrigger = lorna->FindNearestCreature(NPC_GENERIC_TRIGGER_LAB, 5.0f, true))
-                                        labTrigger->CastSpell(player, SPELL_PULL_TO);
-
-                                _events.ScheduleEvent(EVENT_JUMP_TO_PLAYER, Seconds(1));
-                            }
+                                        labTrigger->CastSpell(player, SPELL_PULL_TO, true);
                             break;
-                        case EVENT_JUMP_TO_PLAYER:
-                            me->GetMotionMaster()->MoveJump(josiahJumpPos, 10.0f, 14.18636f);
-                            _events.ScheduleEvent(EVENT_SHOOT_JOSIAH, Milliseconds(500));
+                        case EVENT_COSMETIC_ATTACK:
+                            if (Player* player = ObjectAccessor::GetPlayer(*me, _playerGuid))
+                                DoCast(player, SPELL_COSMETIC_ATTACK, true);
                             break;
                         case EVENT_SHOOT_JOSIAH:
+                            // Lorna drops him where he stands
                             if (Creature* lorna = me->FindNearestCreature(NPC_LORNA_CROWLEY, 30.0f, true))
                                 lorna->CastSpell(me, SPELL_SHOOT_INSTAKILL, true);
                             break;

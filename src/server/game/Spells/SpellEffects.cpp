@@ -4643,20 +4643,36 @@ void Spell::EffectPullTowards(SpellEffIndex /*effIndex*/)
     Position pos;
     if (effectInfo->Effect == SPELL_EFFECT_PULL_TOWARDS_DEST)
     {
-        if (m_targets.HasDst())
-            pos.Relocate(*destTarget);
-        else
+        if (!m_targets.HasDst())
+        {
+            TC_LOG_ERROR("spells", "Spell %u with SPELL_EFFECT_PULL_TOWARDS_DEST has no dest target", m_spellInfo->Id);
             return;
+        }
+
+        pos.Relocate(*destTarget);
     }
     else //if (m_spellInfo->Effects[i].Effect == SPELL_EFFECT_PULL_TOWARDS)
+        pos = m_caster->GetFirstCollisionPosition(m_caster->GetCombatReach(), m_caster->GetRelativeAngle(unitTarget));
+
+    // This is a blizzlike mistake: this should be 2D distance according to projectile motion formulas, but Blizzard erroneously used 3D distance.
+    float distXY = unitTarget->GetExactDist(pos);
+
+    // Avoid division by 0
+    if (distXY < 0.001f)
+        return;
+
+    float distZ = pos.GetPositionZ() - unitTarget->GetPositionZ();
+    float speedXY = effectInfo->MiscValue ? effectInfo->MiscValue / 10.0f : 30.0f;
+    float speedZ = (2 * speedXY * speedXY * distZ + Movement::gravity * distXY * distXY) / (2 * speedXY * distXY);
+
+    if (!std::isfinite(speedZ))
     {
-        pos.Relocate(m_caster);
+        TC_LOG_ERROR("spells", "Spell %u with SPELL_EFFECT_PULL_TOWARDS called with invalid speedZ.", m_spellInfo->Id);
+        return;
     }
 
-    float speedXY = float(effectInfo->MiscValue) * 0.1f;
-    float speedZ = unitTarget->GetDistance(pos) / speedXY * 0.5f * Movement::gravity;
-
-    unitTarget->GetMotionMaster()->MoveJump(pos, speedXY, speedZ);
+    // KnockbackFrom pushes away from the given point, so mirror the destination through the target
+    unitTarget->KnockbackFrom(2.0f * unitTarget->GetPositionX() - pos.GetPositionX(), 2.0f * unitTarget->GetPositionY() - pos.GetPositionY(), speedXY, speedZ);
 }
 
 void Spell::EffectChangeRaidMarker(SpellEffIndex /*effIndex*/)

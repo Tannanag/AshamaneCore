@@ -1763,6 +1763,50 @@ private:
 };
 
 /*######
+## Quest 14204 - From the Shadows
+######*/
+
+enum FromTheShadows
+{
+    NPC_GILNEAN_MASTIFF = 35631
+};
+
+// 67807 Summon Gilnean Mastiff, from the quest item. Using it with the mastiff out
+// dismisses it; a new one comes out on defensive.
+class spell_gilneas_summon_gilnean_mastiff : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_summon_gilnean_mastiff);
+
+    void HandleDismiss(SpellEffIndex effIndex)
+    {
+        Player* player = GetCaster()->ToPlayer();
+        if (!player)
+            return;
+
+        Guardian* mastiff = player->GetGuardianPet();
+        if (!mastiff || mastiff->GetEntry() != NPC_GILNEAN_MASTIFF)
+            return;
+
+        PreventHitDefaultEffect(effIndex);
+        mastiff->UnSummon();
+        player->SendRemoveControlBar();
+    }
+
+    void HandleSummon(Creature* summon)
+    {
+        summon->SetReactState(REACT_DEFENSIVE);
+        if (Player* player = GetCaster()->ToPlayer())
+            player->CharmSpellInitialize();
+    }
+
+    void Register() override
+    {
+        OnEffectHit += SpellEffectFn(spell_gilneas_summon_gilnean_mastiff::HandleDismiss, EFFECT_0, SPELL_EFFECT_SUMMON);
+        OnEffectSummon += SpellOnEffectSummonFn(spell_gilneas_summon_gilnean_mastiff::HandleSummon);
+    }
+};
+
+/*######
 ## Quest 14293 - Save Krennan Aranas
 ######*/
 
@@ -2139,6 +2183,7 @@ void AddSC_gilneas_c1()
     RegisterAuraScript(spell_gilneas_prison_periodic);
     new npc_josiah_avery();
     RegisterCreatureAI(npc_bloodfang_ripper);
+    RegisterSpellScript(spell_gilneas_summon_gilnean_mastiff);
     new npc_greymanes_horse();
     new npc_crowleys_horse();
     RegisterCreatureAI(npc_gilnean_crow);

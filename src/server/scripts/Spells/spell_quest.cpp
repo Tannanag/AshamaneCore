@@ -30,6 +30,7 @@
 #include "ScriptedCreature.h"
 #include "SpellScript.h"
 #include "SpellAuraEffects.h"
+#include "TemporarySummon.h"
 #include "Vehicle.h"
 
 class spell_generic_quest_update_entry_SpellScript : public SpellScript
@@ -2788,6 +2789,28 @@ class spell_q14386_call_attack_mastiffs : public SpellScript
     }
 };
 
+// 43687 Quest - Dismiss Plaguehound, force-cast by the 43511 quest reward (11227, 14204)
+class spell_quest_dismiss_plaguehound : public SpellScript
+{
+    PrepareSpellScript(spell_quest_dismiss_plaguehound);
+
+    void HandleDummy(SpellEffIndex /*effIndex*/)
+    {
+        Unit* target = GetHitUnit();
+        if (!target || target->IsPet() || !target->IsSummon())
+            return;
+
+        target->ToTempSummon()->UnSummon();
+        if (Player* player = GetCaster()->ToPlayer())
+            player->SendRemoveControlBar();
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_quest_dismiss_plaguehound::HandleDummy, EFFECT_0, SPELL_EFFECT_DUMMY);
+    }
+};
+
 class spell_q14098_knocking_67869 : public SpellScriptLoader
 {
 public:
@@ -2894,5 +2917,6 @@ void AddSC_quest_spell_scripts()
     new spell_q11306_failed_mix_43376();
     new spell_q11306_failed_mix_43378();
     RegisterSpellScript(spell_q14386_call_attack_mastiffs);
+    RegisterSpellScript(spell_quest_dismiss_plaguehound);
     new spell_q14098_knocking_67869();
 }

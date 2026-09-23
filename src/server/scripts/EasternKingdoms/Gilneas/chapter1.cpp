@@ -1812,6 +1812,11 @@ class spell_gilneas_summon_gilnean_mastiff : public SpellScript
 
 Position const greymanesHorseJumpPos = { -1676.16f, 1346.19f, 15.1349f };
 
+// Both road legs run at 10.4 yd/s; the leap to the tree is 16 yd/s with a 6 yd apex.
+float const GREYMANES_HORSE_RIDE_SPEED = 10.4f;
+float const GREYMANES_HORSE_JUMP_SPEED = 16.0f;
+float const GREYMANES_HORSE_JUMP_APEX  = 6.0f;
+
 enum GreymanesHorse
 {
     SAY_ANNOUNCE_RESCUE     = 0,
@@ -1848,22 +1853,32 @@ class npc_greymanes_horse : public CreatureScript
                 _currentPath = PATH_KRENNAN_TREE;
             }
 
+            // Krennan 35907 is summoned by the rider's Rescue Krennan (68219 -> 68228, which needs
+            // the spell focus at the tree) and seats himself on seat 1; that starts the way back.
             void PassengerBoarded(Unit* passenger, int8 /*seatId*/, bool apply) override
             {
                 if (apply && passenger->GetTypeId() == TYPEID_PLAYER)
                 {
                     me->SetControlled(true, UNIT_STATE_ROOT);
-                    _events.ScheduleEvent(EVENT_START_PATH_1, Seconds(1));
+                    _events.ScheduleEvent(EVENT_START_PATH_1, Milliseconds(3900));
                 }
                 else if (apply && passenger->GetEntry() == NPC_RESCUED_KRENNAN)
-                    _events.ScheduleEvent(EVENT_START_PATH_2, Seconds(1));
+                {
+                    _events.CancelEvent(EVENT_ANNOUNCE_RESCUE);
+                    _events.ScheduleEvent(EVENT_START_PATH_2, Milliseconds(1250));
+                }
             }
 
             void MovementInform(uint32 type, uint32 pointId) override
             {
-                if (type == EFFECT_MOTION_TYPE && pointId == pathSize1 && _currentPath == PATH_KRENNAN_TREE)
+                if (type != EFFECT_MOTION_TYPE)
+                    return;
+
+                if (pointId == pathSize1 && _currentPath == PATH_KRENNAN_TREE)
                     _events.ScheduleEvent(EVENT_JUMP_TO_KRENNAN, Milliseconds(1));
-                else if (type == EFFECT_MOTION_TYPE && pointId == pathSize2 && _currentPath == PATH_KRENNAN_BACK)
+                else if (pointId == EVENT_JUMP && _currentPath == PATH_KRENNAN_TREE)
+                    _events.ScheduleEvent(EVENT_ANNOUNCE_RESCUE, Seconds(1));
+                else if (pointId == pathSize2 && _currentPath == PATH_KRENNAN_BACK)
                     _events.ScheduleEvent(EVENT_DISMOUNT_PLAYER, Milliseconds(1));
             }
 
@@ -1881,13 +1896,17 @@ class npc_greymanes_horse : public CreatureScript
                         case EVENT_START_PATH_1:
                             me->SetControlled(false, UNIT_STATE_ROOT);
                             _currentPath = PATH_KRENNAN_TREE;
+                            // The spline takes the run speed at launch.
+                            me->SetSpeed(MOVE_RUN, GREYMANES_HORSE_RIDE_SPEED);
                             me->GetMotionMaster()->MoveSmoothPath(pathSize1, greymanesHorsePath1, pathSize1);
                             break;
                         case EVENT_JUMP_TO_KRENNAN:
-                            me->GetMotionMaster()->MoveJump(greymanesHorseJumpPos, 16.0f, 14.00968f);
-                            _events.ScheduleEvent(EVENT_ANNOUNCE_RESCUE, Seconds(2));
+                            me->GetMotionMaster()->MoveJump(greymanesHorseJumpPos, GREYMANES_HORSE_JUMP_SPEED,
+                                std::sqrt(2.0f * Movement::gravity * GREYMANES_HORSE_JUMP_APEX));
                             break;
                         case EVENT_ANNOUNCE_RESCUE:
+                            if (me->GetVehicleKit()->GetPassenger(1))
+                                break;
                             me->SetControlled(true, UNIT_STATE_ROOT);
                             if (Unit* passenger = me->GetVehicleKit()->GetPassenger(0))
                             {
@@ -1897,38 +1916,47 @@ class npc_greymanes_horse : public CreatureScript
                             }
                             break;
                         case EVENT_START_PATH_2:
-                            me->SetControlled(true, UNIT_STATE_ROOT);
+                            me->SetControlled(false, UNIT_STATE_ROOT);
                             _currentPath = PATH_KRENNAN_BACK;
+                            me->SetSpeed(MOVE_RUN, GREYMANES_HORSE_RIDE_SPEED);
                             me->GetMotionMaster()->MoveSmoothPath(pathSize2, greymanesHorsePath2, pathSize2);
                             break;
                         case EVENT_DISMOUNT_PLAYER:
-                            if (Unit* passenger = me->GetVehicleKit()->GetPassenger(1))
+                        {
+                            std::vector<Unit*> storedAttackers;
+
+                            for (Unit* attacker : me->getAttackers())
+                                storedAttackers.push_back(attacker);
+
+                            for (Unit* attacker : storedAttackers)
                             {
-                                if (Unit* player = me->GetVehicleKit()->GetPassenger(0))
-                                {
-                                    if (Creature* krennan = passenger->ToCreature())
-                                    {
-                                        std::vector<Unit*> storedAttackers;
-
-                                        for (Unit* attacker : me->getAttackers())
-                                            storedAttackers.push_back(attacker);
-
-                                        for (Unit* attacker : storedAttackers)
-                                        {
-                                            if (Creature* creature = attacker->ToCreature())
-                                                if (creature->IsAIEnabled)
-                                                    creature->AI()->EnterEvadeMode();
-                                        }
-
-                                        player->ExitVehicle();
-                                        krennan->AddUnitState(UNIT_STATE_ROOT);
-                                        krennan->ExitVehicle();
-                                        krennan->AI()->Talk(SAY_RESCUED, me);
-                                        krennan->DespawnOrUnsummon(Seconds(7));
-                                    }
-                                }
+                                if (Creature* creature = attacker->ToCreature())
+                                    if (creature->IsAIEnabled)
+                                        creature->AI()->EnterEvadeMode();
                             }
+
+                            me->SetControlled(true, UNIT_STATE_ROOT);
+
+                            // Krennan is rooted first so, once on the ground, he stays by the horse
+                            // instead of following the player whose guardian he is.
+                            Creature* krennan = nullptr;
+                            if (Unit* passenger = me->GetVehicleKit()->GetPassenger(1))
+                                krennan = passenger->ToCreature();
+
+                            if (Unit* player = me->GetVehicleKit()->GetPassenger(0))
+                                player->ExitVehicle();
+
+                            if (krennan)
+                            {
+                                krennan->AddUnitState(UNIT_STATE_ROOT);
+                                krennan->ExitVehicle();
+                                krennan->AI()->Talk(SAY_RESCUED, me);
+                                krennan->DespawnOrUnsummon(Seconds(7));
+                            }
+
+                            me->DespawnOrUnsummon(Milliseconds(2600));
                             break;
+                        }
                         default:
                             break;
                     }

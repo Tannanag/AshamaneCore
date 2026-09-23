@@ -1487,18 +1487,24 @@ class npc_josiah_avery : public CreatureScript
 // set of points short of the line, now and then a leap to one of two of them, or
 // straight at a swordsman -- and attacks the nearest Gilneas City Guard 35509, whose
 // Shoot kills it a second or two later. The corpse lies 15 s and the ripper is back
-// 1-8 s after it goes, so a ripper that dies at the barricade keeps coming back to it.
+// 1-15 s after it goes, so a ripper that dies at the barricade keeps coming back to it.
+//
+// Three runs in ten stop at their point instead: the ripper stands 1-3 s, runs home and
+// roams. That is what keeps the barricade at about ten rippers a minute rather than
+// forty. A post's ripper charges again 3-6 min after it gets home; any other ripper
+// just roams from then on until something kills it. The run points are 24 yd or more
+// from every rifleman, so a ripper that stops there is not shot. A straight chase at a
+// swordsman never stops short.
 //
 // Seventeen spawns, the posts below, are in that cycle from the start: on a grid load
-// each one waits a random 1-20 s and makes its first run, so they do not set off
-// together. The rest only join it once something kills them, and pick from the legs
-// of the nearest post. JustRespawned only fires from Creature::Respawn, not on the
-// first grid load. A ripper that survives its run falls back to its spawn point and
-// roams, which is what the spawn's MovementType 1 gives it on evade.
+// each one makes its first run at a random moment in the first two minutes, so they do
+// not set off together. The rest only join it once something kills them, and pick from
+// the legs of the nearest post. JustRespawned only fires from Creature::Respawn, not on
+// the first grid load.
 //
 // The death has to go through DespawnOrUnsummon with a forced timer: that zeroes the
 // corpse delay, where the ordinary respawn would add Corpse.Decay.NORMAL (60 s) to
-// spawntimesecs. spawntimesecs is 20 on the rows so a reader sees the period.
+// spawntimesecs. spawntimesecs on the rows is not used.
 enum BloodfangRipper
 {
     NPC_GILNEAS_CITY_GUARD_SWORD    = 35509,
@@ -1634,8 +1640,9 @@ struct npc_bloodfang_ripper : public ScriptedAI
             }
         }
 
-        if (nearest < 0.1f)
-            _chargeTimer = urand(1000, 20000);
+        _isPost = nearest < 0.1f;
+        if (_isPost)
+            _chargeTimer = urand(1000, 120000);
     }
 
     void JustRespawned() override
@@ -1643,29 +1650,65 @@ struct npc_bloodfang_ripper : public ScriptedAI
         _chargeTimer = 1;
     }
 
+    void EnterCombat(Unit* /*who*/) override
+    {
+        _pauseTimer = 0;
+        _stopShort = false;
+    }
+
     void JustDied(Unit* /*killer*/) override
     {
-        me->DespawnOrUnsummon(15000, Seconds(urand(1, 8)));
+        me->DespawnOrUnsummon(15000, Seconds(urand(1, 15)));
+    }
+
+    void JustReachedHome() override
+    {
+        // the stop at the run point put the idle generator in place of the roam
+        me->GetMotionMaster()->MoveRandom();
+        if (_isPost)
+            _chargeTimer = urand(180000, 360000);
     }
 
     void MovementInform(uint32 type, uint32 id) override
     {
-        if ((type == POINT_MOTION_TYPE || type == EFFECT_MOTION_TYPE) && id == POINT_RIPPER_CHARGE)
+        if ((type != POINT_MOTION_TYPE && type != EFFECT_MOTION_TYPE) || id != POINT_RIPPER_CHARGE)
+            return;
+
+        if (_stopShort)
+        {
+            me->GetMotionMaster()->MoveIdle();
+            _pauseTimer = urand(1000, 3000);
+        }
+        else
             AttackNearestSwordsman();
     }
 
     void UpdateAI(uint32 diff) override
     {
-        if (_chargeTimer)
+        if (!me->IsInCombat())
         {
-            if (_chargeTimer <= diff)
+            if (_chargeTimer)
             {
-                _chargeTimer = 0;
-                if (!me->IsInCombat())
+                if (_chargeTimer <= diff)
+                {
+                    _chargeTimer = 0;
                     Charge();
+                }
+                else
+                    _chargeTimer -= diff;
             }
-            else
-                _chargeTimer -= diff;
+
+            if (_pauseTimer)
+            {
+                if (_pauseTimer <= diff)
+                {
+                    _pauseTimer = 0;
+                    _stopShort = false;
+                    me->GetMotionMaster()->MoveTargetedHome();
+                }
+                else
+                    _pauseTimer -= diff;
+            }
         }
 
         if (!UpdateVictim())
@@ -1678,6 +1721,7 @@ private:
     void Charge()
     {
         BloodfangRipperLeg const& leg = Trinity::Containers::SelectRandomContainerElement(_post->legs);
+        _stopShort = leg.kind != RipperLeg::Chase && roll_chance_i(30);
         switch (leg.kind)
         {
             case RipperLeg::Run:
@@ -1702,7 +1746,10 @@ private:
     static constexpr float JUMP_SPEED = 16.0f;
 
     BloodfangRipperPost const* _post = nullptr;
+    bool _isPost = false;
+    bool _stopShort = false;
     uint32 _chargeTimer = 0;
+    uint32 _pauseTimer = 0;
 };
 
 /*######

@@ -1489,18 +1489,18 @@ class npc_josiah_avery : public CreatureScript
 // Shoot kills it a second or two later. The corpse lies 15 s and the ripper is back
 // 1-15 s after it goes, so a ripper that dies at the barricade keeps coming back to it.
 //
-// Three runs in ten stop at their point instead: the ripper stands 1-3 s, runs home and
-// roams. That is what keeps the barricade at about ten rippers a minute rather than
-// forty. A post's ripper charges again 3-6 min after it gets home; any other ripper
-// just roams from then on until something kills it. The run points are 24 yd or more
-// from every rifleman, so a ripper that stops there is not shot. A straight chase at a
-// swordsman never stops short.
+// About one run in four stops at its point instead: the ripper stands 1-3 s, runs home
+// and roams until something kills it. So a chain of charges from one spawn lasts about
+// four runs and then goes quiet. New chains start when a roamer dies -- a player kills
+// it, or it chases a rider on King Greymane's Horse 35905 through the pack and runs into
+// the guards -- because every ripper that respawns charges. The run points are 24 yd or
+// more from every rifleman, so a ripper that stops there is not shot. A straight chase
+// at a swordsman never stops short.
 //
-// Seventeen spawns, the posts below, are in that cycle from the start: on a grid load
-// each one makes its first run at a random moment in the first two minutes, so they do
-// not set off together. The rest only join it once something kills them, and pick from
-// the legs of the nearest post. JustRespawned only fires from Creature::Respawn, not on
-// the first grid load.
+// The posts below are the spawns the charges start from; the six marked true are
+// charging when the district loads, each making its first run 1-30 s after the grid
+// load. A ripper that is not a post picks from the legs of the nearest one.
+// JustRespawned only fires from Creature::Respawn, not on the first grid load.
 //
 // The death has to go through DespawnOrUnsummon with a forced timer: that zeroes the
 // corpse delay, where the ordinary respawn would add Corpse.Decay.NORMAL (60 s) to
@@ -1528,12 +1528,13 @@ struct BloodfangRipperLeg
 struct BloodfangRipperPost
 {
     Position spawn;
+    bool chargesAtLoad;
     std::vector<BloodfangRipperLeg> legs;   // one is picked at random per run; repeats weight it
 };
 
 std::vector<BloodfangRipperPost> const bloodfangRipperPosts =
 {
-    { { -1730.82f, 1345.55f, 19.75f }, {
+    { { -1730.82f, 1345.55f, 19.75f }, true, {
         { RipperLeg::Run, { -1748.75f, 1376.62f, 19.86f }, 0.0f },
         { RipperLeg::Run, { -1775.90f, 1363.92f, 19.82f }, 0.0f },
         { RipperLeg::Run, { -1774.05f, 1368.27f, 19.77f }, 0.0f },
@@ -1541,16 +1542,16 @@ std::vector<BloodfangRipperPost> const bloodfangRipperPosts =
         { RipperLeg::Jump, { -1772.79f, 1359.92f, 19.67f }, 15.0f },
         { RipperLeg::Run, { -1757.39f, 1381.72f, 19.85f }, 0.0f },
         { RipperLeg::Run, { -1748.75f, 1376.62f, 19.86f }, 0.0f } } },
-    { { -1731.91f, 1357.73f, 19.83f }, {
+    { { -1731.91f, 1357.73f, 19.83f }, false, {
         { RipperLeg::Run, { -1773.60f, 1369.53f, 19.92f }, 0.0f },
         { RipperLeg::Run, { -1747.12f, 1377.71f, 19.88f }, 0.0f },
         { RipperLeg::Run, { -1747.12f, 1377.71f, 19.88f }, 0.0f },
         { RipperLeg::Run, { -1747.12f, 1377.71f, 19.88f }, 0.0f } } },
-    { { -1741.62f, 1358.57f, 19.87f }, {
+    { { -1741.62f, 1358.57f, 19.87f }, false, {
         { RipperLeg::Run, { -1756.83f, 1382.16f, 19.91f }, 0.0f } } },
-    { { -1730.99f, 1359.91f, 19.89f }, {
+    { { -1730.99f, 1359.91f, 19.89f }, false, {
         { RipperLeg::Run, { -1775.37f, 1365.67f, 19.72f }, 0.0f } } },
-    { { -1738.78f, 1360.94f, 19.88f }, {
+    { { -1738.78f, 1360.94f, 19.88f }, true, {
         { RipperLeg::Run, { -1756.83f, 1382.16f, 19.91f }, 0.0f },
         { RipperLeg::Run, { -1775.37f, 1365.67f, 19.72f }, 0.0f },
         { RipperLeg::Run, { -1773.53f, 1369.80f, 19.84f }, 0.0f },
@@ -1560,9 +1561,9 @@ std::vector<BloodfangRipperPost> const bloodfangRipperPosts =
         { RipperLeg::Run, { -1756.83f, 1382.16f, 19.91f }, 0.0f },
         { RipperLeg::Run, { -1757.60f, 1381.57f, 19.83f }, 0.0f },
         { RipperLeg::Run, { -1775.37f, 1365.67f, 19.72f }, 0.0f } } },
-    { { -1763.65f, 1363.85f, 19.86f }, {
+    { { -1763.65f, 1363.85f, 19.86f }, false, {
         { RipperLeg::Run, { -1763.44f, 1379.78f, 19.83f }, 0.0f } } },
-    { { -1780.80f, 1364.76f, 19.93f }, {
+    { { -1780.80f, 1364.76f, 19.93f }, true, {
         { RipperLeg::Chase, { }, 0.0f },
         { RipperLeg::Chase, { }, 0.0f },
         { RipperLeg::Chase, { }, 0.0f },
@@ -1571,19 +1572,19 @@ std::vector<BloodfangRipperPost> const bloodfangRipperPosts =
         { RipperLeg::Run, { -1768.69f, 1381.31f, 20.07f }, 0.0f },
         { RipperLeg::Run, { -1769.05f, 1381.58f, 20.03f }, 0.0f },
         { RipperLeg::Chase, { }, 0.0f } } },
-    { { -1750.68f, 1368.72f, 19.94f }, {
+    { { -1750.68f, 1368.72f, 19.94f }, true, {
         { RipperLeg::Run, { -1758.16f, 1381.21f, 19.72f }, 0.0f },
         { RipperLeg::Run, { -1773.28f, 1371.18f, 19.95f }, 0.0f },
         { RipperLeg::Run, { -1773.28f, 1371.18f, 19.95f }, 0.0f },
         { RipperLeg::Run, { -1773.28f, 1371.18f, 19.95f }, 0.0f },
         { RipperLeg::Jump, { -1751.68f, 1380.16f, 19.84f }, 3.0f },
         { RipperLeg::Run, { -1752.38f, 1375.14f, 19.86f }, 0.0f } } },
-    { { -1720.77f, 1369.14f, 19.87f }, {
+    { { -1720.77f, 1369.14f, 19.87f }, false, {
         { RipperLeg::Run, { -1773.86f, 1368.75f, 19.79f }, 0.0f } } },
-    { { -1744.25f, 1369.38f, 20.06f }, {
+    { { -1744.25f, 1369.38f, 20.06f }, false, {
         { RipperLeg::Run, { -1773.86f, 1368.75f, 19.79f }, 0.0f },
         { RipperLeg::Jump, { -1772.79f, 1359.92f, 19.67f }, 8.5f } } },
-    { { -1743.11f, 1372.35f, 20.07f }, {
+    { { -1743.11f, 1372.35f, 20.07f }, true, {
         { RipperLeg::Run, { -1747.16f, 1377.68f, 19.83f }, 0.0f },
         { RipperLeg::Run, { -1775.22f, 1368.79f, 19.81f }, 0.0f },
         { RipperLeg::Run, { -1775.22f, 1368.79f, 19.81f }, 0.0f },
@@ -1592,30 +1593,30 @@ std::vector<BloodfangRipperPost> const bloodfangRipperPosts =
         { RipperLeg::Run, { -1773.86f, 1368.75f, 19.79f }, 0.0f },
         { RipperLeg::Run, { -1773.86f, 1368.75f, 19.79f }, 0.0f },
         { RipperLeg::Jump, { -1751.68f, 1380.16f, 19.84f }, 3.0f } } },
-    { { -1760.70f, 1372.47f, 19.97f }, {
+    { { -1760.70f, 1372.47f, 19.97f }, false, {
         { RipperLeg::Run, { -1775.35f, 1369.61f, 19.80f }, 0.0f },
         { RipperLeg::Run, { -1773.22f, 1371.88f, 20.05f }, 0.0f },
         { RipperLeg::Run, { -1761.82f, 1379.89f, 19.82f }, 0.0f },
         { RipperLeg::Run, { -1761.82f, 1379.89f, 19.82f }, 0.0f },
         { RipperLeg::Run, { -1761.82f, 1379.89f, 19.82f }, 0.0f } } },
-    { { -1749.57f, 1377.16f, 19.98f }, {
+    { { -1749.57f, 1377.16f, 19.98f }, false, {
         { RipperLeg::Run, { -1755.95f, 1383.01f, 19.88f }, 0.0f },
         { RipperLeg::Jump, { -1772.79f, 1359.92f, 19.67f }, 7.9f } } },
-    { { -1751.63f, 1377.69f, 19.95f }, {
+    { { -1751.63f, 1377.69f, 19.95f }, false, {
         { RipperLeg::Run, { -1775.93f, 1371.53f, 19.79f }, 0.0f },
         { RipperLeg::Run, { -1773.96f, 1376.04f, 20.07f }, 0.0f } } },
-    { { -1745.73f, 1379.92f, 19.94f }, {
+    { { -1745.73f, 1379.92f, 19.94f }, false, {
         { RipperLeg::Run, { -1773.96f, 1376.04f, 20.07f }, 0.0f },
         { RipperLeg::Chase, { }, 0.0f },
         { RipperLeg::Chase, { }, 0.0f },
         { RipperLeg::Run, { -1773.96f, 1376.04f, 20.07f }, 0.0f },
         { RipperLeg::Run, { -1754.59f, 1384.89f, 19.87f }, 0.0f } } },
-    { { -1737.93f, 1380.58f, 19.93f }, {
+    { { -1737.93f, 1380.58f, 19.93f }, false, {
         { RipperLeg::Run, { -1773.96f, 1376.04f, 20.07f }, 0.0f },
         { RipperLeg::Run, { -1742.60f, 1383.33f, 19.93f }, 0.0f },
         { RipperLeg::Run, { -1754.31f, 1385.42f, 19.89f }, 0.0f },
         { RipperLeg::Run, { -1773.96f, 1376.04f, 20.07f }, 0.0f } } },
-    { { -1736.51f, 1382.90f, 19.92f }, {
+    { { -1736.51f, 1382.90f, 19.92f }, true, {
         { RipperLeg::Jump, { -1772.79f, 1359.92f, 19.67f }, 15.0f },
         { RipperLeg::Run, { -1754.31f, 1385.42f, 19.89f }, 0.0f },
         { RipperLeg::Run, { -1754.31f, 1385.42f, 19.89f }, 0.0f },
@@ -1640,9 +1641,8 @@ struct npc_bloodfang_ripper : public ScriptedAI
             }
         }
 
-        _isPost = nearest < 0.1f;
-        if (_isPost)
-            _chargeTimer = urand(1000, 120000);
+        if (nearest < 0.1f && _post->chargesAtLoad)
+            _chargeTimer = urand(1000, 30000);
     }
 
     void JustRespawned() override
@@ -1665,8 +1665,6 @@ struct npc_bloodfang_ripper : public ScriptedAI
     {
         // the stop at the run point put the idle generator in place of the roam
         me->GetMotionMaster()->MoveRandom();
-        if (_isPost)
-            _chargeTimer = urand(180000, 360000);
     }
 
     void MovementInform(uint32 type, uint32 id) override
@@ -1721,7 +1719,7 @@ private:
     void Charge()
     {
         BloodfangRipperLeg const& leg = Trinity::Containers::SelectRandomContainerElement(_post->legs);
-        _stopShort = leg.kind != RipperLeg::Chase && roll_chance_i(30);
+        _stopShort = leg.kind != RipperLeg::Chase && roll_chance_i(23);
         switch (leg.kind)
         {
             case RipperLeg::Run:
@@ -1746,7 +1744,6 @@ private:
     static constexpr float JUMP_SPEED = 16.0f;
 
     BloodfangRipperPost const* _post = nullptr;
-    bool _isPost = false;
     bool _stopShort = false;
     uint32 _chargeTimer = 0;
     uint32 _pauseTimer = 0;

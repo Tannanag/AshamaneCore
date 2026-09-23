@@ -1508,6 +1508,7 @@ class npc_josiah_avery : public CreatureScript
 enum BloodfangRipper
 {
     NPC_GILNEAS_CITY_GUARD_SWORD    = 35509,
+    NPC_GILNEAS_CITY_GUARD_RIFLE    = 35504,
     POINT_RIPPER_CHARGE             = 1
 };
 
@@ -1648,6 +1649,18 @@ struct npc_bloodfang_ripper : public ScriptedAI
     void JustRespawned() override
     {
         _chargeTimer = 1;
+    }
+
+    void AttackStart(Unit* who) override
+    {
+        // Unit::Attack calls every idle ripper within CreatureFamilyAssistanceRadius (10 yd)
+        // into the fight. Against a guard that pulls the roamers standing around the run
+        // points into the barricade, and each comes back as a charger. A ripper fighting a
+        // player or a rider still calls for help.
+        if (who && (who->GetEntry() == NPC_GILNEAS_CITY_GUARD_SWORD || who->GetEntry() == NPC_GILNEAS_CITY_GUARD_RIFLE))
+            me->SetNoCallAssistance(true);
+
+        ScriptedAI::AttackStart(who);
     }
 
     void EnterCombat(Unit* /*who*/) override

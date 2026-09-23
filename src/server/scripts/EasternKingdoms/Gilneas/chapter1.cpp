@@ -1479,6 +1479,233 @@ class npc_josiah_avery : public CreatureScript
 };
 
 /*######
+## Bloodfang Ripper 35505 - the plaza south of the barricade
+######*/
+
+// The rippers roam the plaza within 5 yd of their spawn points. One that comes back
+// from the dead does not roam at first: it runs at the barricade -- to one of a fixed
+// set of points short of the line, now and then a leap to one of two of them, or
+// straight at a swordsman -- and attacks the nearest Gilneas City Guard 35509, whose
+// Shoot kills it a second or two later. The corpse lies 15 s and the ripper is back
+// 1-8 s after it goes, so a ripper that dies at the barricade keeps coming back to it.
+//
+// Seventeen spawns, the posts below, are in that cycle from the start: on a grid load
+// each one waits a random 1-20 s and makes its first run, so they do not set off
+// together. The rest only join it once something kills them, and pick from the legs
+// of the nearest post. JustRespawned only fires from Creature::Respawn, not on the
+// first grid load. A ripper that survives its run falls back to its spawn point and
+// roams, which is what the spawn's MovementType 1 gives it on evade.
+//
+// The death has to go through DespawnOrUnsummon with a forced timer: that zeroes the
+// corpse delay, where the ordinary respawn would add Corpse.Decay.NORMAL (60 s) to
+// spawntimesecs. spawntimesecs is 20 on the rows so a reader sees the period.
+enum BloodfangRipper
+{
+    NPC_GILNEAS_CITY_GUARD_SWORD    = 35509,
+    POINT_RIPPER_CHARGE             = 1
+};
+
+enum class RipperLeg : uint8
+{
+    Run,        // run to the point, then attack
+    Jump,       // leap to the point at 16 yd/s, apex as given, then attack
+    Chase       // attack from the spawn point
+};
+
+struct BloodfangRipperLeg
+{
+    RipperLeg kind;
+    Position to;
+    float apex;
+};
+
+struct BloodfangRipperPost
+{
+    Position spawn;
+    std::vector<BloodfangRipperLeg> legs;   // one is picked at random per run; repeats weight it
+};
+
+std::vector<BloodfangRipperPost> const bloodfangRipperPosts =
+{
+    { { -1730.82f, 1345.55f, 19.75f }, {
+        { RipperLeg::Run, { -1748.75f, 1376.62f, 19.86f }, 0.0f },
+        { RipperLeg::Run, { -1775.90f, 1363.92f, 19.82f }, 0.0f },
+        { RipperLeg::Run, { -1774.05f, 1368.27f, 19.77f }, 0.0f },
+        { RipperLeg::Run, { -1774.05f, 1368.27f, 19.77f }, 0.0f },
+        { RipperLeg::Jump, { -1772.79f, 1359.92f, 19.67f }, 15.0f },
+        { RipperLeg::Run, { -1757.39f, 1381.72f, 19.85f }, 0.0f },
+        { RipperLeg::Run, { -1748.75f, 1376.62f, 19.86f }, 0.0f } } },
+    { { -1731.91f, 1357.73f, 19.83f }, {
+        { RipperLeg::Run, { -1773.60f, 1369.53f, 19.92f }, 0.0f },
+        { RipperLeg::Run, { -1747.12f, 1377.71f, 19.88f }, 0.0f },
+        { RipperLeg::Run, { -1747.12f, 1377.71f, 19.88f }, 0.0f },
+        { RipperLeg::Run, { -1747.12f, 1377.71f, 19.88f }, 0.0f } } },
+    { { -1741.62f, 1358.57f, 19.87f }, {
+        { RipperLeg::Run, { -1756.83f, 1382.16f, 19.91f }, 0.0f } } },
+    { { -1730.99f, 1359.91f, 19.89f }, {
+        { RipperLeg::Run, { -1775.37f, 1365.67f, 19.72f }, 0.0f } } },
+    { { -1738.78f, 1360.94f, 19.88f }, {
+        { RipperLeg::Run, { -1756.83f, 1382.16f, 19.91f }, 0.0f },
+        { RipperLeg::Run, { -1775.37f, 1365.67f, 19.72f }, 0.0f },
+        { RipperLeg::Run, { -1773.53f, 1369.80f, 19.84f }, 0.0f },
+        { RipperLeg::Run, { -1756.83f, 1382.16f, 19.91f }, 0.0f },
+        { RipperLeg::Jump, { -1751.68f, 1380.16f, 19.84f }, 5.3f },
+        { RipperLeg::Run, { -1775.37f, 1365.67f, 19.72f }, 0.0f },
+        { RipperLeg::Run, { -1756.83f, 1382.16f, 19.91f }, 0.0f },
+        { RipperLeg::Run, { -1757.60f, 1381.57f, 19.83f }, 0.0f },
+        { RipperLeg::Run, { -1775.37f, 1365.67f, 19.72f }, 0.0f } } },
+    { { -1763.65f, 1363.85f, 19.86f }, {
+        { RipperLeg::Run, { -1763.44f, 1379.78f, 19.83f }, 0.0f } } },
+    { { -1780.80f, 1364.76f, 19.93f }, {
+        { RipperLeg::Chase, { }, 0.0f },
+        { RipperLeg::Chase, { }, 0.0f },
+        { RipperLeg::Chase, { }, 0.0f },
+        { RipperLeg::Run, { -1769.05f, 1381.58f, 20.03f }, 0.0f },
+        { RipperLeg::Run, { -1768.69f, 1381.31f, 20.07f }, 0.0f },
+        { RipperLeg::Run, { -1768.69f, 1381.31f, 20.07f }, 0.0f },
+        { RipperLeg::Run, { -1769.05f, 1381.58f, 20.03f }, 0.0f },
+        { RipperLeg::Chase, { }, 0.0f } } },
+    { { -1750.68f, 1368.72f, 19.94f }, {
+        { RipperLeg::Run, { -1758.16f, 1381.21f, 19.72f }, 0.0f },
+        { RipperLeg::Run, { -1773.28f, 1371.18f, 19.95f }, 0.0f },
+        { RipperLeg::Run, { -1773.28f, 1371.18f, 19.95f }, 0.0f },
+        { RipperLeg::Run, { -1773.28f, 1371.18f, 19.95f }, 0.0f },
+        { RipperLeg::Jump, { -1751.68f, 1380.16f, 19.84f }, 3.0f },
+        { RipperLeg::Run, { -1752.38f, 1375.14f, 19.86f }, 0.0f } } },
+    { { -1720.77f, 1369.14f, 19.87f }, {
+        { RipperLeg::Run, { -1773.86f, 1368.75f, 19.79f }, 0.0f } } },
+    { { -1744.25f, 1369.38f, 20.06f }, {
+        { RipperLeg::Run, { -1773.86f, 1368.75f, 19.79f }, 0.0f },
+        { RipperLeg::Jump, { -1772.79f, 1359.92f, 19.67f }, 8.5f } } },
+    { { -1743.11f, 1372.35f, 20.07f }, {
+        { RipperLeg::Run, { -1747.16f, 1377.68f, 19.83f }, 0.0f },
+        { RipperLeg::Run, { -1775.22f, 1368.79f, 19.81f }, 0.0f },
+        { RipperLeg::Run, { -1775.22f, 1368.79f, 19.81f }, 0.0f },
+        { RipperLeg::Run, { -1773.86f, 1368.75f, 19.79f }, 0.0f },
+        { RipperLeg::Run, { -1773.86f, 1368.75f, 19.79f }, 0.0f },
+        { RipperLeg::Run, { -1773.86f, 1368.75f, 19.79f }, 0.0f },
+        { RipperLeg::Run, { -1773.86f, 1368.75f, 19.79f }, 0.0f },
+        { RipperLeg::Jump, { -1751.68f, 1380.16f, 19.84f }, 3.0f } } },
+    { { -1760.70f, 1372.47f, 19.97f }, {
+        { RipperLeg::Run, { -1775.35f, 1369.61f, 19.80f }, 0.0f },
+        { RipperLeg::Run, { -1773.22f, 1371.88f, 20.05f }, 0.0f },
+        { RipperLeg::Run, { -1761.82f, 1379.89f, 19.82f }, 0.0f },
+        { RipperLeg::Run, { -1761.82f, 1379.89f, 19.82f }, 0.0f },
+        { RipperLeg::Run, { -1761.82f, 1379.89f, 19.82f }, 0.0f } } },
+    { { -1749.57f, 1377.16f, 19.98f }, {
+        { RipperLeg::Run, { -1755.95f, 1383.01f, 19.88f }, 0.0f },
+        { RipperLeg::Jump, { -1772.79f, 1359.92f, 19.67f }, 7.9f } } },
+    { { -1751.63f, 1377.69f, 19.95f }, {
+        { RipperLeg::Run, { -1775.93f, 1371.53f, 19.79f }, 0.0f },
+        { RipperLeg::Run, { -1773.96f, 1376.04f, 20.07f }, 0.0f } } },
+    { { -1745.73f, 1379.92f, 19.94f }, {
+        { RipperLeg::Run, { -1773.96f, 1376.04f, 20.07f }, 0.0f },
+        { RipperLeg::Chase, { }, 0.0f },
+        { RipperLeg::Chase, { }, 0.0f },
+        { RipperLeg::Run, { -1773.96f, 1376.04f, 20.07f }, 0.0f },
+        { RipperLeg::Run, { -1754.59f, 1384.89f, 19.87f }, 0.0f } } },
+    { { -1737.93f, 1380.58f, 19.93f }, {
+        { RipperLeg::Run, { -1773.96f, 1376.04f, 20.07f }, 0.0f },
+        { RipperLeg::Run, { -1742.60f, 1383.33f, 19.93f }, 0.0f },
+        { RipperLeg::Run, { -1754.31f, 1385.42f, 19.89f }, 0.0f },
+        { RipperLeg::Run, { -1773.96f, 1376.04f, 20.07f }, 0.0f } } },
+    { { -1736.51f, 1382.90f, 19.92f }, {
+        { RipperLeg::Jump, { -1772.79f, 1359.92f, 19.67f }, 15.0f },
+        { RipperLeg::Run, { -1754.31f, 1385.42f, 19.89f }, 0.0f },
+        { RipperLeg::Run, { -1754.31f, 1385.42f, 19.89f }, 0.0f },
+        { RipperLeg::Run, { -1743.40f, 1381.83f, 19.93f }, 0.0f },
+        { RipperLeg::Run, { -1773.96f, 1376.04f, 20.07f }, 0.0f },
+        { RipperLeg::Run, { -1775.93f, 1371.53f, 19.79f }, 0.0f } } },
+};
+
+struct npc_bloodfang_ripper : public ScriptedAI
+{
+    npc_bloodfang_ripper(Creature* creature) : ScriptedAI(creature)
+    {
+        Position const& home = me->GetHomePosition();
+        float nearest = 0.0f;
+        for (BloodfangRipperPost const& post : bloodfangRipperPosts)
+        {
+            float dist = home.GetExactDist2d(&post.spawn);
+            if (!_post || dist < nearest)
+            {
+                _post = &post;
+                nearest = dist;
+            }
+        }
+
+        if (nearest < 0.1f)
+            _chargeTimer = urand(1000, 20000);
+    }
+
+    void JustRespawned() override
+    {
+        _chargeTimer = 1;
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        me->DespawnOrUnsummon(15000, Seconds(urand(1, 8)));
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if ((type == POINT_MOTION_TYPE || type == EFFECT_MOTION_TYPE) && id == POINT_RIPPER_CHARGE)
+            AttackNearestSwordsman();
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_chargeTimer)
+        {
+            if (_chargeTimer <= diff)
+            {
+                _chargeTimer = 0;
+                if (!me->IsInCombat())
+                    Charge();
+            }
+            else
+                _chargeTimer -= diff;
+        }
+
+        if (!UpdateVictim())
+            return;
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    void Charge()
+    {
+        BloodfangRipperLeg const& leg = Trinity::Containers::SelectRandomContainerElement(_post->legs);
+        switch (leg.kind)
+        {
+            case RipperLeg::Run:
+                me->GetMotionMaster()->MovePoint(POINT_RIPPER_CHARGE, leg.to);
+                break;
+            case RipperLeg::Jump:
+                // MoveJump takes the launch speed; the apex is speedZ^2 / 2g
+                me->GetMotionMaster()->MoveJump(leg.to, JUMP_SPEED, std::sqrt(2.0f * Movement::gravity * leg.apex), POINT_RIPPER_CHARGE);
+                break;
+            case RipperLeg::Chase:
+                AttackNearestSwordsman();
+                break;
+        }
+    }
+
+    void AttackNearestSwordsman()
+    {
+        if (Creature* guard = me->FindNearestCreature(NPC_GILNEAS_CITY_GUARD_SWORD, 50.0f))
+            AttackStart(guard);
+    }
+
+    static constexpr float JUMP_SPEED = 16.0f;
+
+    BloodfangRipperPost const* _post = nullptr;
+    uint32 _chargeTimer = 0;
+};
+
+/*######
 ## Quest 14293 - Save Krennan Aranas
 ######*/
 
@@ -1854,6 +2081,7 @@ void AddSC_gilneas_c1()
     RegisterCreatureAI(npc_prison_roof_worgen);
     RegisterAuraScript(spell_gilneas_prison_periodic);
     new npc_josiah_avery();
+    RegisterCreatureAI(npc_bloodfang_ripper);
     new npc_greymanes_horse();
     new npc_crowleys_horse();
     RegisterCreatureAI(npc_gilnean_crow);

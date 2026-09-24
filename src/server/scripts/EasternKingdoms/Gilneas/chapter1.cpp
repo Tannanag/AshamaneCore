@@ -2136,6 +2136,382 @@ private:
 };
 
 /*######
+## Phase 172 - the afflicted at the bridge
+######*/
+
+// Once Krennan is saved, eight Gilneas City Guards 50474 hold the bridge north of the
+// old barricade and the Afflicted Gilneans 50471 come at them without end. What an
+// afflicted does is fixed to its spawn point. Eighteen stand in front of the guards,
+// fists up (their creature_addon), and go for the nearest guard 5-8 s after they
+// appear. Nine come in from the east along the stairs at their run speed of 8 yd/s and
+// leap the last stretch onto the guard line at 16 yd/s under default gravity: two leap
+// straight from the top, two run to the head of the stairs first, and five run to the
+// head, turn back along the top and run at it again. A runner goes for the nearest
+// guard 11.7 s after it appears, or as it lands if that is later; it is passive on the
+// way in, so the guards do not shoot it out of the air. Five more stand on the stairs and further back and never join in; like a
+// stander that is still waiting, they fight back when hit. A player nearer than the
+// nearest guard is attacked instead of the guard.
+//
+// A stander comes back 30 s after it dies and a runner 15 s, whoever killed it; the
+// corpse lies 17 and 14 s. So the death has to go through DespawnOrUnsummon with a
+// forced timer, as for the rippers above. Nobody calls for help: an afflicted that
+// engages would otherwise pull every idle one within 10 yd into the fight.
+//
+// After a grid load the standers take 5-30 s and the runners 0-15 s before their first
+// move, so they do not all come at once. The route is keyed on the spawn point, found
+// in the constructor for the grid load and restarted by JustRespawned. Landing moves
+// the home position down so an evade returns to the guard line, not up the stairs.
+enum AfflictedGilnean
+{
+    NPC_AFFLICTED_GILNEAN           = 50471,
+    NPC_GILNEAS_CITY_GUARD_BRIDGE   = 50474,
+
+    SPELL_BRIDGE_GUARD_SHOOT        = 93634,
+
+    SAY_BRIDGE_GUARD                = 0
+};
+
+struct AfflictedGilneanRoute
+{
+    Position spawn;
+    std::vector<G3D::Vector3> run;  // after the spawn point; empty: the leap starts there
+    Position landing;
+};
+
+std::vector<AfflictedGilneanRoute> const afflictedGilneanRoutes =
+{
+    // leap straight from the top
+    { { -1747.65f, 1512.80f, 26.77f }, { }, { -1786.18f, 1513.20f, 19.78f } },
+    { { -1746.39f, 1515.13f, 26.75f }, { }, { -1786.70f, 1516.66f, 20.35f } },
+    // to the head of the stairs, then the leap
+    { { -1746.20f, 1507.80f, 26.30f }, {
+        { -1748.03f, 1510.98f, 26.22f }, { -1750.00f, 1510.42f, 26.22f }, { -1762.50f, 1510.42f, 26.22f },
+        { -1766.49f, 1510.94f, 26.22f }, { -1766.97f, 1510.86f, 26.48f }, { -1768.27f, 1510.65f, 26.49f },
+        { -1771.41f, 1510.14f, 25.17f }, { -1772.05f, 1510.03f, 25.00f } }, { -1787.51f, 1514.08f, 19.78f } },
+    { { -1730.78f, 1516.52f, 26.30f }, {
+        { -1731.25f, 1515.10f, 26.22f }, { -1759.38f, 1515.10f, 26.22f }, { -1760.42f, 1514.58f, 26.22f },
+        { -1762.50f, 1513.54f, 26.22f }, { -1764.05f, 1512.88f, 26.22f } }, { -1786.83f, 1508.74f, 19.78f } },
+    // to the head of the stairs, back along the top, down again and the leap
+    { { -1731.63f, 1506.80f, 26.30f }, {
+        { -1733.33f, 1506.77f, 26.22f }, { -1735.73f, 1506.71f, 26.99f }, { -1736.76f, 1506.71f, 27.09f },
+        { -1741.14f, 1507.81f, 26.22f }, { -1758.07f, 1512.02f, 26.22f }, { -1764.58f, 1513.54f, 26.22f },
+        { -1766.50f, 1513.02f, 26.22f }, { -1766.98f, 1512.89f, 26.48f }, { -1768.28f, 1512.54f, 26.49f },
+        { -1771.41f, 1511.70f, 25.17f }, { -1772.41f, 1511.43f, 24.91f }, { -1768.28f, 1511.40f, 26.49f },
+        { -1766.98f, 1511.10f, 26.48f }, { -1764.40f, 1510.60f, 26.22f }, { -1748.03f, 1510.98f, 26.22f },
+        { -1764.76f, 1510.52f, 26.22f }, { -1766.97f, 1510.86f, 26.48f }, { -1768.27f, 1510.65f, 26.49f },
+        { -1771.41f, 1510.14f, 25.17f }, { -1772.05f, 1510.03f, 25.00f }, { -1777.74f, 1510.53f, 23.01f } },
+        { -1786.70f, 1516.66f, 20.35f } },
+    { { -1740.29f, 1515.91f, 26.30f }, {
+        { -1740.29f, 1515.62f, 26.22f }, { -1758.07f, 1512.02f, 26.22f }, { -1764.58f, 1513.54f, 26.22f },
+        { -1766.50f, 1513.02f, 26.22f }, { -1766.98f, 1512.89f, 26.48f }, { -1768.28f, 1512.54f, 26.49f },
+        { -1771.41f, 1511.70f, 25.17f }, { -1772.41f, 1511.43f, 24.91f }, { -1768.28f, 1511.40f, 26.49f },
+        { -1766.98f, 1511.10f, 26.48f }, { -1764.40f, 1510.60f, 26.22f }, { -1748.03f, 1510.98f, 26.22f },
+        { -1764.76f, 1510.52f, 26.22f }, { -1766.97f, 1510.86f, 26.48f }, { -1768.27f, 1510.65f, 26.49f },
+        { -1771.41f, 1510.14f, 25.17f }, { -1772.05f, 1510.03f, 25.00f }, { -1777.74f, 1510.53f, 23.01f } },
+        { -1786.70f, 1516.66f, 20.35f } },
+    { { -1733.66f, 1511.48f, 26.31f }, {
+        { -1758.07f, 1512.02f, 26.22f }, { -1764.58f, 1513.54f, 26.22f },
+        { -1766.50f, 1513.02f, 26.22f }, { -1766.98f, 1512.89f, 26.48f }, { -1768.28f, 1512.54f, 26.49f },
+        { -1771.41f, 1511.70f, 25.17f }, { -1772.41f, 1511.43f, 24.91f }, { -1768.28f, 1511.40f, 26.49f },
+        { -1766.98f, 1511.10f, 26.48f }, { -1764.40f, 1510.60f, 26.22f }, { -1748.03f, 1510.98f, 26.22f },
+        { -1764.76f, 1510.52f, 26.22f }, { -1766.97f, 1510.86f, 26.48f }, { -1768.27f, 1510.65f, 26.49f },
+        { -1771.41f, 1510.14f, 25.17f }, { -1772.05f, 1510.03f, 25.00f }, { -1777.74f, 1510.53f, 23.01f } },
+        { -1786.70f, 1516.66f, 20.35f } },
+    { { -1747.44f, 1517.14f, 26.91f }, {
+        { -1748.09f, 1516.49f, 26.84f }, { -1749.48f, 1515.10f, 26.22f }, { -1758.07f, 1512.02f, 26.22f },
+        { -1764.58f, 1513.54f, 26.22f }, { -1766.50f, 1513.02f, 26.22f }, { -1766.98f, 1512.89f, 26.48f },
+        { -1768.28f, 1512.54f, 26.49f }, { -1771.41f, 1511.70f, 25.17f }, { -1772.41f, 1511.43f, 24.91f },
+        { -1768.28f, 1511.40f, 26.49f }, { -1766.98f, 1511.10f, 26.48f }, { -1764.40f, 1510.60f, 26.22f },
+        { -1748.03f, 1510.98f, 26.22f }, { -1764.76f, 1510.52f, 26.22f }, { -1766.97f, 1510.86f, 26.48f },
+        { -1768.27f, 1510.65f, 26.49f }, { -1771.41f, 1510.14f, 25.17f }, { -1772.05f, 1510.03f, 25.00f },
+        { -1777.74f, 1510.53f, 23.01f } }, { -1786.54f, 1512.07f, 19.78f } },
+    { { -1745.14f, 1509.38f, 26.31f }, {
+        { -1758.07f, 1512.02f, 26.22f }, { -1764.58f, 1513.54f, 26.22f },
+        { -1766.50f, 1513.02f, 26.22f }, { -1766.98f, 1512.89f, 26.48f }, { -1768.28f, 1512.54f, 26.49f },
+        { -1771.41f, 1511.70f, 25.17f }, { -1772.41f, 1511.43f, 24.91f }, { -1768.28f, 1511.40f, 26.49f },
+        { -1766.98f, 1511.10f, 26.48f }, { -1764.40f, 1510.60f, 26.22f }, { -1748.26f, 1509.40f, 26.22f },
+        { -1764.71f, 1508.85f, 26.22f }, { -1766.80f, 1508.10f, 26.49f }, { -1768.10f, 1508.30f, 26.49f },
+        { -1771.78f, 1508.87f, 25.07f }, { -1777.45f, 1509.45f, 23.12f } }, { -1786.71f, 1508.75f, 19.78f } },
+};
+
+std::array<Position, 5> const afflictedGilneanOnlookers =
+{ {
+    { -1765.78f, 1476.90f, 23.83f },
+    { -1760.65f, 1507.04f, 26.31f },
+    { -1766.41f, 1513.14f, 26.31f },
+    { -1755.75f, 1513.79f, 26.31f },
+    { -1739.05f, 1513.16f, 26.31f },
+} };
+
+struct npc_afflicted_gilnean : public ScriptedAI
+{
+    npc_afflicted_gilnean(Creature* creature) : ScriptedAI(creature)
+    {
+        me->SetNoCallAssistance(true);
+
+        Position const& home = me->GetHomePosition();
+        for (AfflictedGilneanRoute const& route : afflictedGilneanRoutes)
+            if (home.GetExactDist2d(&route.spawn) < 0.5f)
+                _route = &route;
+
+        for (Position const& onlooker : afflictedGilneanOnlookers)
+            if (home.GetExactDist2d(&onlooker) < 0.5f)
+                _onlooker = true;
+
+        if (_onlooker)
+            me->SetReactState(REACT_DEFENSIVE);
+        else if (_route)
+            Arrive(urand(0, 15000));
+        else
+            Arrive(urand(5200, 30000));
+    }
+
+    void JustRespawned() override
+    {
+        if (_onlooker)
+            me->SetReactState(REACT_DEFENSIVE);
+        else if (_route)
+            Arrive(0);
+        else
+            Arrive(urand(5200, 7700));
+    }
+
+    void EnterCombat(Unit* /*who*/) override
+    {
+        // a player hitting a stander that is still waiting or a runner that has landed;
+        // a runner on its way in finishes the route first
+        if ((_state == STATE_WAIT && !_route) || _state == STATE_LANDED)
+            Activate();
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        if (_route)
+            me->DespawnOrUnsummon(RUNNER_CORPSE_MS, Seconds(RUNNER_RESPAWN_S));
+        else
+            me->DespawnOrUnsummon(STANDER_CORPSE_MS, Seconds(STANDER_RESPAWN_S));
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_state != STATE_ACTIVE && !_onlooker)
+        {
+            UpdateArrival(diff);
+            return;
+        }
+
+        if (!UpdateVictim())
+            return;
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    enum State
+    {
+        STATE_WAIT,     // a stander before its moment, a runner before its route
+        STATE_RUN,
+        STATE_LEAP,
+        STATE_LANDED,
+        STATE_ACTIVE
+    };
+
+    void Arrive(uint32 delay)
+    {
+        _state = STATE_WAIT;
+        _timer = delay;
+        _attackTimer = 0;
+        me->SetReactState(_route ? REACT_PASSIVE : REACT_DEFENSIVE);
+    }
+
+    void UpdateArrival(uint32 diff)
+    {
+        if (_state != STATE_WAIT && _state != STATE_ACTIVE)
+            _attackTimer = _attackTimer > diff ? _attackTimer - diff : 0;
+
+        switch (_state)
+        {
+            case STATE_WAIT:
+                if (_timer > diff)
+                {
+                    _timer -= diff;
+                    break;
+                }
+                if (!_route)
+                {
+                    Activate();
+                    break;
+                }
+                _attackTimer = RUNNER_ATTACK_MS;
+                if (_route->run.empty())
+                    Leap();
+                else
+                {
+                    // MoveSplineInit::Launch overwrites the first point with the current position
+                    Movement::PointsArray path;
+                    path.emplace_back(me->GetPositionX(), me->GetPositionY(), me->GetPositionZ());
+                    path.insert(path.end(), _route->run.begin(), _route->run.end());
+                    Movement::MoveSplineInit init(me);
+                    init.MovebyPath(path);
+                    init.SetVelocity(RUN_SPEED);
+                    init.Launch();
+                    _state = STATE_RUN;
+                }
+                break;
+            case STATE_RUN:
+                if (me->movespline->Finalized())
+                    Leap();
+                break;
+            case STATE_LEAP:
+                if (me->movespline->Finalized())
+                {
+                    me->SetHomePosition(me->GetPosition());
+                    me->SetReactState(REACT_DEFENSIVE);
+                    _state = STATE_LANDED;
+                }
+                break;
+            case STATE_LANDED:
+                if (!_attackTimer)
+                    Activate();
+                break;
+            default:
+                break;
+        }
+    }
+
+    // 16 yd/s at default gravity: the apex follows from the flight time
+    void Leap()
+    {
+        Position const& to = _route->landing;
+        float flightTime = me->GetExactDist(&to) / LEAP_SPEED;
+        me->HandleEmoteCommand(EMOTE_ONESHOT_READY_UNARMED);
+        Movement::MoveSplineInit init(me);
+        init.MoveTo(to.GetPositionX(), to.GetPositionY(), to.GetPositionZ(), false);
+        init.SetParabolic(Movement::gravity * flightTime * flightTime / 8.0f, 0.0f);
+        init.SetVelocity(LEAP_SPEED);
+        init.Launch();
+        _state = STATE_LEAP;
+    }
+
+    void Activate()
+    {
+        _state = STATE_ACTIVE;
+        me->SetReactState(REACT_AGGRESSIVE);
+        if (me->IsInCombat())
+            return;
+
+        Unit* target = me->FindNearestCreature(NPC_GILNEAS_CITY_GUARD_BRIDGE, 60.0f);
+        if (Player* player = me->SelectNearestPlayer(target ? me->GetDistance(target) : 60.0f))
+            if (me->IsValidAttackTarget(player))
+                target = player;
+
+        if (target)
+            AttackStart(target);
+    }
+
+    static constexpr float RUN_SPEED = 8.0f;
+    static constexpr float LEAP_SPEED = 16.0f;
+    static constexpr uint32 RUNNER_ATTACK_MS = 11700;
+    static constexpr uint32 RUNNER_CORPSE_MS = 14000;
+    static constexpr uint32 RUNNER_RESPAWN_S = 1;
+    static constexpr uint32 STANDER_CORPSE_MS = 17000;
+    static constexpr uint32 STANDER_RESPAWN_S = 13;
+
+    AfflictedGilneanRoute const* _route = nullptr;
+    bool _onlooker = false;
+    State _state = STATE_WAIT;
+    uint32 _timer = 0;
+    uint32 _attackTimer = 0;
+};
+
+// The guards never start a fight: they stand their posts (the template roots them) and
+// hit back at whatever attacks them. Every 3.6 s a guard that is not fighting shoots the
+// nearest afflicted 5-15 yd away that is not on its way in with 93634, which kills
+// outright. The guards facing the
+// stairs are nearly always in melee, so it is the three by the south knot that do most of
+// the shooting. None of them goes below 85 % health. The one at (-1790.66, 1515.19) yells
+// one of three lines every 18-24 s.
+Position const bridgeGuardYellerPost = { -1790.66f, 1515.19f, 19.87f };
+
+struct npc_gilneas_bridge_guard : public ScriptedAI
+{
+    npc_gilneas_bridge_guard(Creature* creature) : ScriptedAI(creature)
+    {
+        me->SetReactState(REACT_DEFENSIVE);
+        me->SetNoCallAssistance(true);
+        _yeller = me->GetHomePosition().GetExactDist2d(&bridgeGuardYellerPost) < 0.5f;
+        _yellTimer = urand(0, YELL_MAX_MS);
+    }
+
+    void DamageTaken(Unit* /*attacker*/, uint32& damage) override
+    {
+        uint64 floor = me->CountPctFromMaxHealth(HEALTH_FLOOR_PCT);
+        uint64 room = me->GetHealth() > floor ? me->GetHealth() - floor : 0;
+        damage = uint32(std::min<uint64>(damage, room));
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_yeller)
+        {
+            if (_yellTimer <= diff)
+            {
+                Talk(SAY_BRIDGE_GUARD);
+                _yellTimer = urand(YELL_MIN_MS, YELL_MAX_MS);
+            }
+            else
+                _yellTimer -= diff;
+        }
+
+        if (_shootTimer <= diff)
+        {
+            _shootTimer = SHOOT_INTERVAL_MS;
+            if (!me->GetVictim())
+                ShootNearestAfflicted();
+        }
+        else
+            _shootTimer -= diff;
+
+        if (!UpdateVictim())
+            return;
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    void ShootNearestAfflicted()
+    {
+        std::list<Creature*> afflicted;
+        me->GetCreatureListWithEntryInGrid(afflicted, NPC_AFFLICTED_GILNEAN, SHOOT_MAX_RANGE);
+
+        Creature* target = nullptr;
+        for (Creature* candidate : afflicted)
+        {
+            float dist = me->GetExactDist(candidate);
+            // a passive one is still on its way in
+            if (!candidate->IsAlive() || candidate->HasReactState(REACT_PASSIVE) || dist < SHOOT_MIN_RANGE || dist > SHOOT_MAX_RANGE || !me->IsWithinLOSInMap(candidate))
+                continue;
+            if (!target || dist < me->GetExactDist(target))
+                target = candidate;
+        }
+
+        if (target)
+            DoCast(target, SPELL_BRIDGE_GUARD_SHOOT);
+    }
+
+    static constexpr float SHOOT_MIN_RANGE = 5.0f;
+    static constexpr float SHOOT_MAX_RANGE = 15.0f;
+    static constexpr uint32 SHOOT_INTERVAL_MS = 3600;
+    static constexpr uint32 YELL_MIN_MS = 18000;
+    static constexpr uint32 YELL_MAX_MS = 24000;
+    static constexpr uint32 HEALTH_FLOOR_PCT = 85;
+
+    bool _yeller = false;
+    uint32 _yellTimer = 0;
+    uint32 _shootTimer = SHOOT_INTERVAL_MS;
+};
+
+/*######
 ## Quest 14212 - Sacrifices
 ######*/
 
@@ -2377,6 +2753,8 @@ void AddSC_gilneas_c1()
     new npc_greymanes_horse();
     RegisterCreatureAI(npc_gilneas_commandeered_cannon);
     RegisterCreatureAI(npc_bloodfang_ripper_cannon_fodder);
+    RegisterCreatureAI(npc_afflicted_gilnean);
+    RegisterCreatureAI(npc_gilneas_bridge_guard);
     new npc_crowleys_horse();
     RegisterCreatureAI(npc_gilnean_crow);
 }

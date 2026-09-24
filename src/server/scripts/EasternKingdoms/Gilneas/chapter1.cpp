@@ -2147,8 +2147,8 @@ private:
 // leap the last stretch onto the guard line at 16 yd/s under default gravity: two leap
 // straight from the top, two run to the head of the stairs first, and five run to the
 // head, turn back along the top and run at it again. A runner goes for the nearest
-// guard 11.7 s after it appears, or as it lands if that is later; it is passive on the
-// way in, so the guards do not shoot it out of the air. Five more stand on the stairs and further back and never join in; like a
+// guard 11.7 s after it appears, or as it lands if that is later, and is passive on the
+// way in. Five more stand on the stairs and further back and never join in; like a
 // stander that is still waiting, they fight back when hit. A player nearer than the
 // nearest guard is attacked instead of the guard.
 //
@@ -2163,10 +2163,7 @@ private:
 // the home position down so an evade returns to the guard line, not up the stairs.
 enum AfflictedGilnean
 {
-    NPC_AFFLICTED_GILNEAN           = 50471,
     NPC_GILNEAS_CITY_GUARD_BRIDGE   = 50474,
-
-    SPELL_BRIDGE_GUARD_SHOOT        = 93634,
 
     SAY_BRIDGE_GUARD                = 0
 };
@@ -2424,13 +2421,10 @@ private:
     uint32 _attackTimer = 0;
 };
 
-// The guards never start a fight: they stand their posts (the template roots them) and
-// hit back at whatever attacks them. Every 3.6 s a guard that is not fighting shoots the
-// nearest afflicted 5-15 yd away that is not on its way in with 93634, which kills
-// outright. The guards facing the
-// stairs are nearly always in melee, so it is the three by the south knot that do most of
-// the shooting. None of them goes below 85 % health. The one at (-1790.66, 1515.19) yells
-// one of three lines every 18-24 s.
+// The guards never start a fight: they stand their posts (the template roots them), sword
+// ready (their creature_addon), and hit back at whatever attacks them. None of them goes
+// below 85 % health. The one at (-1790.66, 1515.19) yells one of three lines every
+// 18-24 s.
 Position const bridgeGuardYellerPost = { -1790.66f, 1515.19f, 19.87f };
 
 struct npc_gilneas_bridge_guard : public ScriptedAI
@@ -2463,15 +2457,6 @@ struct npc_gilneas_bridge_guard : public ScriptedAI
                 _yellTimer -= diff;
         }
 
-        if (_shootTimer <= diff)
-        {
-            _shootTimer = SHOOT_INTERVAL_MS;
-            if (!me->GetVictim())
-                ShootNearestAfflicted();
-        }
-        else
-            _shootTimer -= diff;
-
         if (!UpdateVictim())
             return;
 
@@ -2479,36 +2464,12 @@ struct npc_gilneas_bridge_guard : public ScriptedAI
     }
 
 private:
-    void ShootNearestAfflicted()
-    {
-        std::list<Creature*> afflicted;
-        me->GetCreatureListWithEntryInGrid(afflicted, NPC_AFFLICTED_GILNEAN, SHOOT_MAX_RANGE);
-
-        Creature* target = nullptr;
-        for (Creature* candidate : afflicted)
-        {
-            float dist = me->GetExactDist(candidate);
-            // a passive one is still on its way in
-            if (!candidate->IsAlive() || candidate->HasReactState(REACT_PASSIVE) || dist < SHOOT_MIN_RANGE || dist > SHOOT_MAX_RANGE || !me->IsWithinLOSInMap(candidate))
-                continue;
-            if (!target || dist < me->GetExactDist(target))
-                target = candidate;
-        }
-
-        if (target)
-            DoCast(target, SPELL_BRIDGE_GUARD_SHOOT);
-    }
-
-    static constexpr float SHOOT_MIN_RANGE = 5.0f;
-    static constexpr float SHOOT_MAX_RANGE = 15.0f;
-    static constexpr uint32 SHOOT_INTERVAL_MS = 3600;
     static constexpr uint32 YELL_MIN_MS = 18000;
     static constexpr uint32 YELL_MAX_MS = 24000;
     static constexpr uint32 HEALTH_FLOOR_PCT = 85;
 
     bool _yeller = false;
     uint32 _yellTimer = 0;
-    uint32 _shootTimer = SHOOT_INTERVAL_MS;
 };
 
 /*######

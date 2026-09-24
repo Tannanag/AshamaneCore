@@ -35,6 +35,7 @@
 #include "Timer.h"
 #include "Vehicle.h"
 #include "WaypointManager.h"
+#include <array>
 
 /*######
 ## Panicked Citizen 34851 - the runners of Merchant Square
@@ -1974,6 +1975,167 @@ class npc_greymanes_horse : public CreatureScript
 };
 
 /*######
+## Quest 14293 - Save Krennan Aranas, the turn-in
+######*/
+
+// At the turn-in Lord Godfrey 35906 puts the player in the Cannon Camera (93555 ->
+// 93522, 7 s; the camera shot is the seat's) and sets data on the Commandeered Cannon
+// by the old barricade. 1.2 s later the cannon summons five Bloodfang Rippers 35916 and
+// 0.4 s after that eight more, each running at the barricade from its own point; at 4.0,
+// 6.4 and 9.2 s it fires Cannon Fire 68235 at the nearest living ripper. A shot knocks
+// back and kills most of the rippers within 15 yd of the impact; one in four survives
+// it, enrages once it is back on its feet and goes for the cannon. The rippers exist
+// only in this scene: they are the cannon's summons, so they share its phase 172, and a
+// corpse goes 17 s after the death.
+enum CommandeeredCannon
+{
+    NPC_BLOODFANG_RIPPER_CANNON     = 35916,
+
+    SPELL_CANNON_FIRE               = 68235,
+    SPELL_RIPPER_ENRAGE             = 8599,
+
+    DATA_START_BARRAGE              = 1,
+    POINT_RIPPER_BARRICADE          = 1,
+
+    EVENT_SUMMON_RIPPERS_FIRST      = 1,
+    EVENT_SUMMON_RIPPERS_SECOND,
+    EVENT_CANNON_FIRE
+};
+
+struct CannonRipperRun
+{
+    Position spawn;
+    Position to;
+};
+
+// the first five are summoned 0.4 s before the rest
+std::array<CannonRipperRun, 13> const cannonRipperRuns =
+{ {
+    { { -1726.75f, 1364.60f, 19.93f, 2.837f }, { -1764.61f, 1395.76f, 19.90f } },
+    { { -1734.39f, 1359.89f, 19.91f, 2.407f }, { -1763.95f, 1393.41f, 19.91f } },
+    { { -1737.69f, 1352.99f, 19.87f, 2.026f }, { -1760.62f, 1399.95f, 19.84f } },
+    { { -1730.29f, 1390.38f, 20.77f, 0.000f }, { -1760.93f, 1393.67f, 19.94f } },
+    { { -1728.28f, 1353.20f, 19.68f, 1.743f }, { -1761.46f, 1400.00f, 19.86f } },
+    { { -1744.36f, 1363.38f, 19.90f, 2.024f }, { -1762.51f, 1400.79f, 19.87f } },
+    { { -1732.77f, 1367.84f, 19.90f, 3.367f }, { -1765.02f, 1398.49f, 19.99f } },
+    { { -1724.39f, 1348.46f, 19.68f, 2.246f }, { -1753.22f, 1384.45f, 19.83f } },
+    { { -1715.22f, 1352.84f, 19.86f, 2.551f }, { -1753.87f, 1384.05f, 19.86f } },
+    { { -1734.54f, 1344.55f, 19.88f, 1.993f }, { -1758.98f, 1388.42f, 19.98f } },
+    { { -1719.36f, 1357.51f, 19.78f, 2.997f }, { -1763.57f, 1400.09f, 19.91f } },
+    { { -1721.18f, 1350.43f, 19.87f, 2.448f }, { -1749.45f, 1373.95f, 20.02f } },
+    { { -1746.52f, 1361.11f, 19.87f, 2.051f }, { -1760.20f, 1387.39f, 19.90f } },
+} };
+
+size_t const CANNON_RIPPERS_FIRST_BATCH = 5;
+uint32 const CANNON_RIPPER_CORPSE_MS = 17000;
+
+// A turn-in during a running barrage starts a second one alongside it.
+struct npc_gilneas_commandeered_cannon : public ScriptedAI
+{
+    npc_gilneas_commandeered_cannon(Creature* creature) : ScriptedAI(creature)
+    {
+        me->SetReactState(REACT_PASSIVE);
+    }
+
+    void AttackStart(Unit* /*who*/) override { }
+
+    void SetData(uint32 type, uint32 /*value*/) override
+    {
+        if (type != DATA_START_BARRAGE)
+            return;
+
+        _events.ScheduleEvent(EVENT_SUMMON_RIPPERS_FIRST, Milliseconds(1200));
+        _events.ScheduleEvent(EVENT_SUMMON_RIPPERS_SECOND, Milliseconds(1600));
+        _events.ScheduleEvent(EVENT_CANNON_FIRE, Milliseconds(4000));
+        _events.ScheduleEvent(EVENT_CANNON_FIRE, Milliseconds(6400));
+        _events.ScheduleEvent(EVENT_CANNON_FIRE, Milliseconds(9200));
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _events.Update(diff);
+
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_SUMMON_RIPPERS_FIRST:
+                    SummonRippers(0, CANNON_RIPPERS_FIRST_BATCH);
+                    break;
+                case EVENT_SUMMON_RIPPERS_SECOND:
+                    SummonRippers(CANNON_RIPPERS_FIRST_BATCH, cannonRipperRuns.size());
+                    break;
+                case EVENT_CANNON_FIRE:
+                    // the spell finds its own target: the nearest living ripper (conditions)
+                    me->CastSpell(nullptr, SPELL_CANNON_FIRE, TRIGGERED_IGNORE_SPELL_AND_CATEGORY_CD);
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+
+private:
+    void SummonRippers(size_t first, size_t last)
+    {
+        for (size_t i = first; i < last; ++i)
+            if (TempSummon* ripper = me->SummonCreature(NPC_BLOODFANG_RIPPER_CANNON, cannonRipperRuns[i].spawn,
+                TEMPSUMMON_CORPSE_TIMED_DESPAWN, CANNON_RIPPER_CORPSE_MS))
+                ripper->GetMotionMaster()->MovePoint(POINT_RIPPER_BARRICADE, cannonRipperRuns[i].to);
+    }
+
+    EventMap _events;
+};
+
+// 465 health against Cannon Fire's 412-587 is what leaves one ripper in four standing.
+// A ripper that reaches its point out of combat goes for the cannon; one that evades
+// vanishes instead of walking back to its summon point. Two minutes is the cap.
+struct npc_bloodfang_ripper_cannon_fodder : public ScriptedAI
+{
+    npc_bloodfang_ripper_cannon_fodder(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        _cannonGUID = summoner->GetGUID();
+        me->SetMaxHealth(RIPPER_HEALTH);
+        me->SetFullHealth();
+        me->DespawnOrUnsummon(Minutes(2));
+    }
+
+    void EnterEvadeMode(EvadeReason /*why*/) override
+    {
+        me->DespawnOrUnsummon();
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type == POINT_MOTION_TYPE && id == POINT_RIPPER_BARRICADE && !me->IsInCombat())
+            if (Creature* cannon = ObjectAccessor::GetCreature(*me, _cannonGUID))
+                AttackStart(cannon);
+    }
+
+    void UpdateAI(uint32 /*diff*/) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        if (!_enraged && HealthBelowPct(30) && me->movespline->Finalized())
+        {
+            _enraged = true;
+            DoCastSelf(SPELL_RIPPER_ENRAGE);
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    static constexpr uint32 RIPPER_HEALTH = 465;
+
+    ObjectGuid _cannonGUID;
+    bool _enraged = false;
+};
+
+/*######
 ## Quest 14212 - Sacrifices
 ######*/
 
@@ -2213,6 +2375,8 @@ void AddSC_gilneas_c1()
     RegisterCreatureAI(npc_bloodfang_ripper);
     RegisterSpellScript(spell_gilneas_summon_gilnean_mastiff);
     new npc_greymanes_horse();
+    RegisterCreatureAI(npc_gilneas_commandeered_cannon);
+    RegisterCreatureAI(npc_bloodfang_ripper_cannon_fodder);
     new npc_crowleys_horse();
     RegisterCreatureAI(npc_gilnean_crow);
 }

@@ -2632,11 +2632,39 @@ private:
 // horse and gives up 16 s after its last torch (or after it went for the horse, if no torch
 // came). A 51277 is called up by the rider (spell_gen_throw_torch) and goes for the horse at
 // once. Both enrage at 30 %.
+//
+// The corpse lies 5.7 s. DespawnOrUnsummon with a forced timer skips Corpse.Decay.NORMAL, so
+// a stalker in the court is back 20-110 s after it dies.
 uint32 const BLOODFANG_STALKER_CHASE_MS = 16200;
+uint32 const BLOODFANG_STALKER_CORPSE_MS = 5700;
+
+enum BloodfangStalker
+{
+    NPC_NORTHGATE_REBEL         = 36057
+};
 
 struct npc_bloodfang_stalker : public ScriptedAI
 {
     npc_bloodfang_stalker(Creature* creature) : ScriptedAI(creature) { }
+
+    void AttackStart(Unit* who) override
+    {
+        // Unit::Attack would pull every idle stalker within 10 yd onto the rebel as well.
+        if (who && who->GetEntry() == NPC_NORTHGATE_REBEL)
+            me->SetNoCallAssistance(true);
+
+        ScriptedAI::AttackStart(who);
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        me->DespawnOrUnsummon(BLOODFANG_STALKER_CORPSE_MS, Seconds(RespawnAfterCorpse()));
+    }
+
+    virtual uint32 RespawnAfterCorpse() const
+    {
+        return urand(15, 105);
+    }
 
     void Reset() override
     {
@@ -2714,6 +2742,124 @@ private:
 
     bool _enraged = false;
     uint32 _chaseTimer = 0;
+};
+
+// The stalkers on these spawns (creature.ScriptName) go for the Northgate Rebel nearest their
+// spawn point whenever they spawn: they run at 8 yd/s until 50 yd from it, then either leap onto
+// it (24 yd/s, 10.5 yd apex) or sprint at 10.4 yd/s to 1 yd short, and attack on arrival. The
+// rebels cannot be hurt, so a stalker fights until the rebels or a player kill it, and is back
+// charging 1 s after its corpse goes. One that evades charges again.
+float const BLOODFANG_STALKER_LEAP_RANGE  = 50.0f;
+float const BLOODFANG_STALKER_LEAP_SPEED  = 24.0f;
+float const BLOODFANG_STALKER_LEAP_APEX   = 10.47f;
+float const BLOODFANG_STALKER_SPRINT      = 10.4f;
+float const BLOODFANG_STALKER_REBEL_RANGE = 120.0f;
+
+enum BloodfangStalkerCharger
+{
+    POINT_STALKER_APPROACH      = 1,
+    POINT_STALKER_ARRIVE        = 2
+};
+
+struct npc_bloodfang_stalker_charger : public npc_bloodfang_stalker
+{
+    npc_bloodfang_stalker_charger(Creature* creature) : npc_bloodfang_stalker(creature)
+    {
+        _chargeTimer = urand(500, 5000);
+    }
+
+    void JustRespawned() override
+    {
+        _chargeTimer = 1;
+    }
+
+    void JustReachedHome() override
+    {
+        _chargeTimer = urand(1000, 3000);
+    }
+
+    uint32 RespawnAfterCorpse() const override
+    {
+        return 1;
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type != POINT_MOTION_TYPE && type != EFFECT_MOTION_TYPE)
+            return;
+
+        Creature* rebel = ObjectAccessor::GetCreature(*me, _rebelGUID);
+        if (!rebel || !rebel->IsAlive())
+            return;
+
+        if (id == POINT_STALKER_APPROACH)
+            FinalLeg(rebel);
+        else if (id == POINT_STALKER_ARRIVE)
+            AttackStart(rebel);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_chargeTimer && !me->IsInCombat())
+        {
+            if (_chargeTimer <= diff)
+            {
+                _chargeTimer = 0;
+                Charge();
+            }
+            else
+                _chargeTimer -= diff;
+        }
+
+        npc_bloodfang_stalker::UpdateAI(diff);
+    }
+
+private:
+    void Charge()
+    {
+        Creature* rebel = me->FindNearestCreature(NPC_NORTHGATE_REBEL, BLOODFANG_STALKER_REBEL_RANGE);
+        if (!rebel)
+            return;
+
+        _rebelGUID = rebel->GetGUID();
+        float dist = me->GetExactDist2d(rebel);
+        if (dist <= BLOODFANG_STALKER_LEAP_RANGE)
+        {
+            FinalLeg(rebel);
+            return;
+        }
+
+        me->GetMotionMaster()->MovePoint(POINT_STALKER_APPROACH, PointFromRebel(rebel, BLOODFANG_STALKER_LEAP_RANGE));
+    }
+
+    void FinalLeg(Creature* rebel)
+    {
+        if (roll_chance_i(45))
+        {
+            // MoveJump takes the launch speed; the apex is speedZ^2 / 2g
+            me->GetMotionMaster()->MoveJump(rebel->GetPosition(), BLOODFANG_STALKER_LEAP_SPEED,
+                std::sqrt(2.0f * Movement::gravity * BLOODFANG_STALKER_LEAP_APEX), POINT_STALKER_ARRIVE);
+            return;
+        }
+
+        Position pos = PointFromRebel(rebel, 1.0f);
+        me->GetMotionMaster()->MoveCharge(pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ(),
+            BLOODFANG_STALKER_SPRINT, POINT_STALKER_ARRIVE, true);
+    }
+
+    // the point on the line from the rebel to this stalker, dist yards out from the rebel
+    Position PointFromRebel(Creature const* rebel, float dist) const
+    {
+        float angle = rebel->GetAngle(me);
+        float x = rebel->GetPositionX() + dist * std::cos(angle);
+        float y = rebel->GetPositionY() + dist * std::sin(angle);
+        float z = rebel->GetPositionZ();
+        me->UpdateAllowedPositionZ(x, y, z);
+        return { x, y, z };
+    }
+
+    ObjectGuid _rebelGUID;
+    uint32 _chargeTimer = 0;
 };
 
 // 94741 Summon Bloodfang Stalker, forced on the rider by a torched 35229 (94742): the stalker
@@ -2854,6 +3000,7 @@ void AddSC_gilneas_c1()
     RegisterCreatureAI(npc_gilneas_bridge_guard);
     RegisterCreatureAI(npc_crowleys_horse);
     RegisterCreatureAI(npc_bloodfang_stalker);
+    RegisterCreatureAI(npc_bloodfang_stalker_charger);
     RegisterSpellScript(spell_gilneas_summon_bloodfang_stalker);
     RegisterCreatureAI(npc_gilnean_crow);
 }

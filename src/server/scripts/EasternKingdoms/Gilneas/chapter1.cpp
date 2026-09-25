@@ -2823,6 +2823,11 @@ private:
             return;
 
         _rebelGUID = rebel->GetGUID();
+
+        // A rebel's shout or shot can pull the stalker into combat on the way; with home
+        // still at the spawn it would evade at once and run all the way back.
+        me->SetHomePosition(PointFromRebel(rebel, 1.0f));
+
         float dist = me->GetExactDist2d(rebel);
         if (dist <= BLOODFANG_STALKER_ENGAGE_RANGE)
         {

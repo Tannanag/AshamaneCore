@@ -2754,6 +2754,7 @@ float const BLOODFANG_STALKER_LEAP_SPEED  = 24.0f;
 float const BLOODFANG_STALKER_LEAP_APEX   = 10.47f;
 float const BLOODFANG_STALKER_SPRINT      = 10.4f;
 float const BLOODFANG_STALKER_REBEL_RANGE = 120.0f;
+float const BLOODFANG_STALKER_ENGAGE_RANGE = 5.0f;
 
 enum BloodfangStalkerCharger
 {
@@ -2795,7 +2796,7 @@ struct npc_bloodfang_stalker_charger : public npc_bloodfang_stalker
         if (id == POINT_STALKER_APPROACH)
             FinalLeg(rebel);
         else if (id == POINT_STALKER_ARRIVE)
-            AttackStart(rebel);
+            Engage(rebel);
     }
 
     void UpdateAI(uint32 diff) override
@@ -2823,6 +2824,12 @@ private:
 
         _rebelGUID = rebel->GetGUID();
         float dist = me->GetExactDist2d(rebel);
+        if (dist <= BLOODFANG_STALKER_ENGAGE_RANGE)
+        {
+            Engage(rebel);
+            return;
+        }
+
         if (dist <= BLOODFANG_STALKER_LEAP_RANGE)
         {
             FinalLeg(rebel);
@@ -2847,6 +2854,14 @@ private:
             BLOODFANG_STALKER_SPRINT, POINT_STALKER_ARRIVE, true);
     }
 
+    // Creature::CanCreatureAttack drops a victim more than ThreatRadius (60 yd) from home,
+    // and most spawns are further than that from their rebel.
+    void Engage(Creature* rebel)
+    {
+        me->SetHomePosition(me->GetPosition());
+        AttackStart(rebel);
+    }
+
     // the point on the line from the rebel to this stalker, dist yards out from the rebel
     Position PointFromRebel(Creature const* rebel, float dist) const
     {
@@ -2860,6 +2875,123 @@ private:
 
     ObjectGuid _rebelGUID;
     uint32 _chargeTimer = 0;
+};
+
+/*######
+## Northgate Rebel 36057 - By Blood and Ash 14218
+######*/
+
+// Rooted on the cathedral steps. A rebel takes up the nearest stalker within 30 yd that is
+// already fighting (its own aggro reach would never lift the ones on the upper steps), cleaves
+// in melee, shoots or multi-shots from range, and shouts now and then.
+float const NORTHGATE_REBEL_ASSIST_RANGE = 30.0f;
+
+enum NorthgateRebel
+{
+    NPC_BLOODFANG_STALKER       = 35229,
+    NPC_BLOODFANG_STALKER_SUMMON = 51277,
+
+    SPELL_REBEL_CLEAVE          = 15496,
+    SPELL_REBEL_DEMO_SHOUT      = 61044,
+    SPELL_REBEL_SHOOT           = 59146,
+    SPELL_REBEL_MULTI_SHOT      = 21390,
+
+    EVENT_REBEL_CLEAVE          = 1,
+    EVENT_REBEL_SHOUT,
+    EVENT_REBEL_RANGED
+};
+
+struct npc_northgate_rebel : public ScriptedAI
+{
+    npc_northgate_rebel(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        _events.Reset();
+        _scanTimer = urand(1000, 2000);
+    }
+
+    void EnterCombat(Unit* /*who*/) override
+    {
+        _events.ScheduleEvent(EVENT_REBEL_CLEAVE, Seconds(2));
+        _events.ScheduleEvent(EVENT_REBEL_SHOUT, Seconds(3), Seconds(10));
+        _events.ScheduleEvent(EVENT_REBEL_RANGED, Seconds(1), Seconds(3));
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+        {
+            if (_scanTimer <= diff)
+            {
+                _scanTimer = urand(1000, 2000);
+                if (Unit* stalker = FindFightingStalker())
+                    AttackStart(stalker);
+            }
+            else
+                _scanTimer -= diff;
+            return;
+        }
+
+        _events.Update(diff);
+
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_REBEL_CLEAVE:
+                    if (me->IsWithinMeleeRange(me->GetVictim()))
+                    {
+                        DoCastVictim(SPELL_REBEL_CLEAVE);
+                        _events.Repeat(Seconds(2), Seconds(10));
+                    }
+                    else
+                        _events.Repeat(Seconds(1));
+                    break;
+                case EVENT_REBEL_SHOUT:
+                    DoCastSelf(SPELL_REBEL_DEMO_SHOUT);
+                    _events.Repeat(Seconds(15), Seconds(30));
+                    break;
+                case EVENT_REBEL_RANGED:
+                    if (!me->IsWithinMeleeRange(me->GetVictim()) && me->IsWithinCombatRange(me->GetVictim(), NORTHGATE_REBEL_ASSIST_RANGE))
+                    {
+                        DoCastVictim(roll_chance_i(50) ? SPELL_REBEL_SHOOT : SPELL_REBEL_MULTI_SHOT);
+                        _events.Repeat(Seconds(3), Milliseconds(7500));
+                    }
+                    else
+                        _events.Repeat(Seconds(1));
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    Unit* FindFightingStalker() const
+    {
+        std::list<Creature*> stalkers;
+        me->GetCreatureListWithEntryInGrid(stalkers, NPC_BLOODFANG_STALKER, NORTHGATE_REBEL_ASSIST_RANGE);
+        me->GetCreatureListWithEntryInGrid(stalkers, NPC_BLOODFANG_STALKER_SUMMON, NORTHGATE_REBEL_ASSIST_RANGE);
+
+        Creature* nearest = nullptr;
+        for (Creature* stalker : stalkers)
+        {
+            if (!stalker->IsAlive() || !stalker->IsInCombat() || !me->IsWithinLOSInMap(stalker))
+                continue;
+            if (!nearest || me->GetDistance(stalker) < me->GetDistance(nearest))
+                nearest = stalker;
+        }
+        return nearest;
+    }
+
+    EventMap _events;
+    uint32 _scanTimer = 0;
 };
 
 // 94741 Summon Bloodfang Stalker, forced on the rider by a torched 35229 (94742): the stalker
@@ -3001,6 +3133,7 @@ void AddSC_gilneas_c1()
     RegisterCreatureAI(npc_crowleys_horse);
     RegisterCreatureAI(npc_bloodfang_stalker);
     RegisterCreatureAI(npc_bloodfang_stalker_charger);
+    RegisterCreatureAI(npc_northgate_rebel);
     RegisterSpellScript(spell_gilneas_summon_bloodfang_stalker);
     RegisterCreatureAI(npc_gilnean_crow);
 }

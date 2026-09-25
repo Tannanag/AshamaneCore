@@ -2898,6 +2898,11 @@ private:
 // in melee, shoots or multi-shots from range, and shouts now and then.
 float const NORTHGATE_REBEL_ASSIST_RANGE = 30.0f;
 
+// 59146 has no visual in this client and 21390 uses the ranged slot, which draws no weapon
+// for a creature; 6660 and 205765 fire the same shot and volley without either problem.
+int32 const NORTHGATE_REBEL_SHOOT_DAMAGE = 666;
+int32 const NORTHGATE_REBEL_MULTI_SHOT_DAMAGE = 87;
+
 enum NorthgateRebel
 {
     NPC_BLOODFANG_STALKER       = 35229,
@@ -2905,8 +2910,8 @@ enum NorthgateRebel
 
     SPELL_REBEL_CLEAVE          = 15496,
     SPELL_REBEL_DEMO_SHOUT      = 61044,
-    SPELL_REBEL_SHOOT           = 59146,
-    SPELL_REBEL_MULTI_SHOT      = 21390,
+    SPELL_REBEL_SHOOT           = 6660,
+    SPELL_REBEL_MULTI_SHOT      = 205765,
 
     EVENT_REBEL_CLEAVE          = 1,
     EVENT_REBEL_SHOUT,
@@ -2921,6 +2926,25 @@ struct npc_northgate_rebel : public ScriptedAI
     {
         _events.Reset();
         _scanTimer = urand(1000, 2000);
+        _ranged = false;
+        me->SetSheath(SHEATH_STATE_MELEE);
+    }
+
+    // The gun is only drawn for a shot if it is already in hand and the rebel is not holding
+    // a melee attack, so a stalker out of reach gets the gun and no melee claim.
+    void AttackStart(Unit* who) override
+    {
+        if (!who)
+            return;
+
+        bool ranged = !me->IsWithinMeleeRange(who);
+        if (ranged && me->HasUnitState(UNIT_STATE_MELEE_ATTACKING) && me->GetVictim() && me->GetVictim() != who)
+            me->SendMeleeAttackStop(me->GetVictim());
+
+        if (me->Attack(who, !ranged))
+            me->GetMotionMaster()->MoveChase(who);
+
+        SetRanged(ranged);
     }
 
     void EnterCombat(Unit* /*who*/) override
@@ -2950,6 +2974,13 @@ struct npc_northgate_rebel : public ScriptedAI
         if (me->HasUnitState(UNIT_STATE_CASTING))
             return;
 
+        bool ranged = !me->IsWithinMeleeRange(me->GetVictim());
+        if (ranged != _ranged)
+        {
+            me->Attack(me->GetVictim(), !ranged);
+            SetRanged(ranged);
+        }
+
         while (uint32 eventId = _events.ExecuteEvent())
         {
             switch (eventId)
@@ -2970,7 +3001,10 @@ struct npc_northgate_rebel : public ScriptedAI
                 case EVENT_REBEL_RANGED:
                     if (!me->IsWithinMeleeRange(me->GetVictim()) && me->IsWithinCombatRange(me->GetVictim(), NORTHGATE_REBEL_ASSIST_RANGE))
                     {
-                        DoCastVictim(roll_chance_i(50) ? SPELL_REBEL_SHOOT : SPELL_REBEL_MULTI_SHOT);
+                        if (roll_chance_i(50))
+                            me->CastCustomSpell(me->GetVictim(), SPELL_REBEL_SHOOT, &NORTHGATE_REBEL_SHOOT_DAMAGE, nullptr, nullptr, false);
+                        else
+                            me->CastCustomSpell(me->GetVictim(), SPELL_REBEL_MULTI_SHOT, &NORTHGATE_REBEL_MULTI_SHOT_DAMAGE, nullptr, nullptr, false);
                         _events.Repeat(Seconds(3), Milliseconds(7500));
                     }
                     else
@@ -2985,6 +3019,12 @@ struct npc_northgate_rebel : public ScriptedAI
     }
 
 private:
+    void SetRanged(bool ranged)
+    {
+        _ranged = ranged;
+        me->SetSheath(ranged ? SHEATH_STATE_RANGED : SHEATH_STATE_MELEE);
+    }
+
     Unit* FindFightingStalker() const
     {
         std::list<Creature*> stalkers;
@@ -3004,6 +3044,7 @@ private:
 
     EventMap _events;
     uint32 _scanTimer = 0;
+    bool _ranged = false;
 };
 
 // 94741 Summon Bloodfang Stalker, forced on the rider by a torched 35229 (94742): the stalker

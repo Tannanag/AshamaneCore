@@ -3277,6 +3277,328 @@ private:
     bool _scattered = false;
 };
 
+/*######
+## Duskhaven stockade — Krennan 36331, Godfrey 36330, Genn 36332
+######*/
+
+// Last Stand's reward puts the player in the stockade under 68630 (the teleport, with the
+// stun and invisibility of 68631 linked to it); Last Chance at Humanity's reward spell 68639
+// takes it away. 5.1 s after the lock goes on -- or after the Last Stand movie, if it is
+// still playing then -- Krennan appears beside the player and steps up to the bars, Godfrey
+// walks in from the gate 11.8 s after him and Genn 8.5 s after Godfrey. Each speaks on
+// arriving, and Genn takes the quest once his second line is done. The three belong to the
+// player and nobody else sees them; they go when the player leaves, loses the lock or hands
+// the quest in, and a player who logs back in still locked gets the scene again.
+//
+// 68630 triggers 69123 as well, but at the cast the teleport has not landed, and 69123 and
+// the two summon spells after it find their spot through a trigger 0 yd from the caster.
+// The three are summoned here instead, at those triggers' positions.
+enum DuskhavenStockade
+{
+    QUEST_LAST_CHANCE_AT_HUMANITY   = 14375,
+
+    SPELL_CURSE_OF_THE_WORGEN_LOCK  = 68630,
+    SPELL_STOCKADE_SUMMON_KRENNAN   = 69123,
+    SPELL_STOCKADE_SUMMON_GODFREY   = 68632,
+    SPELL_STOCKADE_SUMMON_GREYMANE  = 68634,
+    SPELL_LAST_STAND_COMPLETE       = 72799,
+
+    MOVIE_LAST_STAND                = 21,
+
+    NPC_STOCKADE_GODFREY            = 36330,
+    NPC_STOCKADE_KRENNAN            = 36331,
+    NPC_STOCKADE_GREYMANE           = 36332,
+
+    POINT_STOCKADE_ARRIVE           = 1,
+
+    EVENT_STOCKADE_CHECK_PLAYER     = 1,
+    EVENT_STOCKADE_WALK,
+    EVENT_STOCKADE_TALK,
+    EVENT_STOCKADE_SUMMON_NEXT,
+    EVENT_STOCKADE_SECOND_LINE,
+    EVENT_STOCKADE_TURN
+};
+
+Position const StockadeCellPos     = { -1818.40f, 2294.25f, 42.21f };
+Position const StockadeKrennanPos  = { -1815.90f, 2283.85f, 42.49f, 2.478f };
+Position const StockadeKrennanStop = { -1819.53f, 2291.25f, 42.18f };
+Position const StockadeGodfreyPos  = { -1844.04f, 2289.63f, 42.49f, 0.241f };
+Position const StockadeGodfreyStop = { -1821.92f, 2295.05f, 42.10f };
+Position const StockadeGreymanePos = { -1846.71f, 2288.75f, 42.49f, 0.149f };
+Position const StockadeGreymaneStop = { -1821.09f, 2292.60f, 42.10f };
+
+Milliseconds const StockadeSceneDelay = 5100ms;
+float const StockadeGreymaneLineFacing = 1.326f;
+float const StockadeGreymaneEndFacing = 5.498f;
+
+static void SummonStockadeFigure(Player* player, uint32 entry, uint32 spellId, Position const& pos)
+{
+    if (TempSummon* summon = player->SummonCreature(entry, pos))
+        summon->SetUInt32Value(UNIT_CREATED_BY_SPELL, spellId);
+}
+
+static void StartStockadeScene(Player* player)
+{
+    if (!player->IsInWorld() || player->GetMovie() || !player->HasAura(SPELL_CURSE_OF_THE_WORGEN_LOCK)
+        || player->GetQuestRewardStatus(QUEST_LAST_CHANCE_AT_HUMANITY) || player->GetDistance(StockadeCellPos) > 20.0f)
+        return;
+
+    std::list<Creature*> krennans;
+    player->GetCreatureListWithEntryInGrid(krennans, NPC_STOCKADE_KRENNAN, 60.0f);
+    for (Creature* krennan : krennans)
+        if (TempSummon* summon = krennan->ToTempSummon())
+            if (summon->GetSummonerGUID() == player->GetGUID())
+                return;
+
+    SummonStockadeFigure(player, NPC_STOCKADE_KRENNAN, SPELL_STOCKADE_SUMMON_KRENNAN, StockadeKrennanPos);
+}
+
+class StockadeSceneEvent : public BasicEvent
+{
+public:
+    explicit StockadeSceneEvent(Player* player) : _player(player) { }
+
+    bool Execute(uint64 /*time*/, uint32 /*diff*/) override
+    {
+        StartStockadeScene(_player);
+        return true;
+    }
+
+private:
+    Player* _player;
+};
+
+static void ScheduleStockadeScene(Player* player)
+{
+    player->m_Events.AddEvent(new StockadeSceneEvent(player), player->m_Events.CalculateTime(StockadeSceneDelay.count()));
+}
+
+// A summoned figure's own concerns: private to its summoner from the first create, and
+// gone once the player it plays for is. A permanent spawn of the entry is left as it was.
+struct npc_duskhaven_stockade_figure : public ScriptedAI
+{
+    npc_duskhaven_stockade_figure(Creature* creature) : ScriptedAI(creature)
+    {
+        // Through the Creature*: TempSummon's copy of the flag is never read. The AI is
+        // built inside AddToWorld, before the first create goes out.
+        if (me->IsSummon())
+            me->SetVisibleBySummonerOnly(true);
+    }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        _playerGUID = summoner->GetGUID();
+        _events.ScheduleEvent(EVENT_STOCKADE_CHECK_PLAYER, 1s);
+        OnSummoned();
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type == POINT_MOTION_TYPE && id == POINT_STOCKADE_ARRIVE)
+            _arrived = true;
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!_playerGUID)
+        {
+            ScriptedAI::UpdateAI(diff);
+            return;
+        }
+
+        Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID);
+
+        if (_arrived)
+        {
+            _arrived = false;
+            OnArrived(player);
+        }
+
+        _events.Update(diff);
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            if (eventId != EVENT_STOCKADE_CHECK_PLAYER)
+            {
+                OnEvent(eventId, player);
+                continue;
+            }
+
+            if (!player || !player->HasAura(SPELL_CURSE_OF_THE_WORGEN_LOCK)
+                || player->GetQuestRewardStatus(QUEST_LAST_CHANCE_AT_HUMANITY) || !me->IsWithinDistInMap(player, 100.0f))
+            {
+                me->DespawnOrUnsummon();
+                return;
+            }
+            _events.ScheduleEvent(EVENT_STOCKADE_CHECK_PLAYER, 1s);
+        }
+    }
+
+protected:
+    virtual void OnSummoned() { }
+    virtual void OnArrived(Player* /*player*/) { }
+    virtual void OnEvent(uint32 /*eventId*/, Player* /*player*/) { }
+
+    void WalkTo(Position const& pos, float speedRate)
+    {
+        me->SetWalk(true);
+        me->SetSpeedRate(MOVE_WALK, speedRate);
+        me->GetMotionMaster()->MovePoint(POINT_STOCKADE_ARRIVE, pos);
+    }
+
+    EventMap _events;
+    ObjectGuid _playerGUID;
+    bool _arrived = false;
+};
+
+// 3 yd/s up to the bars, "I am not giving up on you" 6.9 s after appearing.
+struct npc_stockade_krennan_aranas : public npc_duskhaven_stockade_figure
+{
+    npc_stockade_krennan_aranas(Creature* creature) : npc_duskhaven_stockade_figure(creature) { }
+
+    void OnSummoned() override
+    {
+        _events.ScheduleEvent(EVENT_STOCKADE_WALK, 2040ms);
+        _events.ScheduleEvent(EVENT_STOCKADE_TALK, 6920ms);
+        _events.ScheduleEvent(EVENT_STOCKADE_SUMMON_NEXT, 11765ms);
+    }
+
+    void OnEvent(uint32 eventId, Player* player) override
+    {
+        switch (eventId)
+        {
+            case EVENT_STOCKADE_WALK:
+                WalkTo(StockadeKrennanStop, 1.2f);
+                break;
+            case EVENT_STOCKADE_TALK:
+                Talk(0, player);
+                break;
+            case EVENT_STOCKADE_SUMMON_NEXT:
+                if (player)
+                    SummonStockadeFigure(player, NPC_STOCKADE_GODFREY, SPELL_STOCKADE_SUMMON_GODFREY, StockadeGodfreyPos);
+                break;
+            default:
+                break;
+        }
+    }
+};
+
+// Walks in from the gate and faces the player to speak.
+struct npc_stockade_lord_godfrey : public npc_duskhaven_stockade_figure
+{
+    npc_stockade_lord_godfrey(Creature* creature) : npc_duskhaven_stockade_figure(creature) { }
+
+    void OnSummoned() override
+    {
+        WalkTo(StockadeGodfreyStop, 1.0f);
+        _events.ScheduleEvent(EVENT_STOCKADE_SUMMON_NEXT, 8490ms);
+    }
+
+    void OnArrived(Player* player) override
+    {
+        if (player)
+            me->SetFacingToObject(player);
+        Talk(0, player);
+    }
+
+    void OnEvent(uint32 eventId, Player* player) override
+    {
+        if (eventId == EVENT_STOCKADE_SUMMON_NEXT && player)
+            SummonStockadeFigure(player, NPC_STOCKADE_GREYMANE, SPELL_STOCKADE_SUMMON_GREYMANE, StockadeGreymanePos);
+    }
+};
+
+// Walks in behind Godfrey at 3 yd/s and gives his two lines 9.3 s apart; 3.6 s after the
+// second he turns to Krennan and only then offers Last Chance at Humanity.
+struct npc_stockade_genn_greymane : public npc_duskhaven_stockade_figure
+{
+    npc_stockade_genn_greymane(Creature* creature) : npc_duskhaven_stockade_figure(creature)
+    {
+        if (me->IsSummon())
+            me->SetUInt64Value(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_NONE);
+    }
+
+    void OnSummoned() override
+    {
+        WalkTo(StockadeGreymaneStop, 1.2f);
+    }
+
+    void OnArrived(Player* player) override
+    {
+        me->SetFacingTo(StockadeGreymaneLineFacing);
+        Talk(0, player);
+        _events.ScheduleEvent(EVENT_STOCKADE_SECOND_LINE, 9310ms);
+    }
+
+    void OnEvent(uint32 eventId, Player* player) override
+    {
+        switch (eventId)
+        {
+            case EVENT_STOCKADE_SECOND_LINE:
+                Talk(1, player);
+                _events.ScheduleEvent(EVENT_STOCKADE_TURN, 3640ms);
+                break;
+            case EVENT_STOCKADE_TURN:
+                me->SetFacingTo(StockadeGreymaneEndFacing);
+                me->SetUInt64Value(UNIT_NPC_FLAGS, me->GetCreatureTemplate()->npcflag);
+                if (player)
+                    player->SendQuestGiverStatusMultiple();
+                break;
+            default:
+                break;
+        }
+    }
+};
+
+class spell_gilneas_curse_of_the_worgen_lock : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_curse_of_the_worgen_lock);
+
+    void PreventKrennan(SpellEffIndex effIndex)
+    {
+        PreventHitDefaultEffect(effIndex);
+    }
+
+    void Register() override
+    {
+        OnEffectLaunch += SpellEffectFn(spell_gilneas_curse_of_the_worgen_lock::PreventKrennan, EFFECT_2, SPELL_EFFECT_TRIGGER_SPELL);
+        OnEffectLaunchTarget += SpellEffectFn(spell_gilneas_curse_of_the_worgen_lock::PreventKrennan, EFFECT_2, SPELL_EFFECT_TRIGGER_SPELL);
+    }
+};
+
+// Applied at the reward and again from the saved auras at login.
+class spell_gilneas_curse_of_the_worgen_lock_aura : public AuraScript
+{
+    PrepareAuraScript(spell_gilneas_curse_of_the_worgen_lock_aura);
+
+    void HandleApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (Player* player = GetTarget()->ToPlayer())
+            ScheduleStockadeScene(player);
+    }
+
+    void Register() override
+    {
+        AfterEffectApply += AuraEffectApplyFn(spell_gilneas_curse_of_the_worgen_lock_aura::HandleApply, EFFECT_1, SPELL_AURA_LINKED, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+// The end of the Last Stand movie puts the player back on the stockade spot (72799 carries
+// the teleport) and starts the scene if the movie held it back.
+class player_duskhaven_stockade : public PlayerScript
+{
+public:
+    player_duskhaven_stockade() : PlayerScript("player_duskhaven_stockade") { }
+
+    void OnMovieComplete(Player* player, uint32 movieId) override
+    {
+        if (movieId != MOVIE_LAST_STAND || !player->HasAura(SPELL_CURSE_OF_THE_WORGEN_LOCK))
+            return;
+
+        player->CastSpell(player, SPELL_LAST_STAND_COMPLETE, true);
+        ScheduleStockadeScene(player);
+    }
+};
+
 void AddSC_gilneas_c1()
 {
     RegisterCreatureAI(npc_panicked_citizen_runner);
@@ -3301,4 +3623,9 @@ void AddSC_gilneas_c1()
     RegisterCreatureAI(npc_frenzied_stalker);
     RegisterSpellScript(spell_gilneas_summon_bloodfang_stalker);
     RegisterCreatureAI(npc_gilnean_crow);
+    RegisterCreatureAI(npc_stockade_krennan_aranas);
+    RegisterCreatureAI(npc_stockade_lord_godfrey);
+    RegisterCreatureAI(npc_stockade_genn_greymane);
+    RegisterSpellAndAuraScriptPair(spell_gilneas_curse_of_the_worgen_lock, spell_gilneas_curse_of_the_worgen_lock_aura);
+    new player_duskhaven_stockade();
 }

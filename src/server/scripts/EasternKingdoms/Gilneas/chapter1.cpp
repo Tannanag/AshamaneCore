@@ -2890,12 +2890,13 @@ private:
 };
 
 /*######
-## Northgate Rebel 36057 - By Blood and Ash 14218
+## Northgate Rebel 36057 - By Blood and Ash 14218, 41015 - Last Stand 14222
 ######*/
 
 // Rooted on the cathedral steps. A rebel takes up the nearest stalker within 30 yd that is
 // already fighting (its own aggro reach would never lift the ones on the upper steps), cleaves
-// in melee, shoots or multi-shots from range, and shouts now and then.
+// in melee, shoots or multi-shots from range, and shouts now and then. The Last Stand rebels
+// fight Frenzied Stalkers instead, shoot every 2-3 s, taunt in melee and use their own shout.
 float const NORTHGATE_REBEL_ASSIST_RANGE = 30.0f;
 
 // 59146 has no visual in this client and 21390 uses the ranged slot, which draws no weapon
@@ -2907,20 +2908,26 @@ enum NorthgateRebel
 {
     NPC_BLOODFANG_STALKER       = 35229,
     NPC_BLOODFANG_STALKER_SUMMON = 51277,
+    NPC_NORTHGATE_REBEL_LAST_STAND = 41015,
+    NPC_FRENZIED_STALKER        = 35627,
 
     SPELL_REBEL_CLEAVE          = 15496,
     SPELL_REBEL_DEMO_SHOUT      = 61044,
     SPELL_REBEL_SHOOT           = 6660,
     SPELL_REBEL_MULTI_SHOT      = 205765,
+    SPELL_REBEL_TAUNT           = 37548,
+    SPELL_REBEL_LAST_STAND_SHOUT = 16244,
 
     EVENT_REBEL_CLEAVE          = 1,
     EVENT_REBEL_SHOUT,
-    EVENT_REBEL_RANGED
+    EVENT_REBEL_RANGED,
+    EVENT_REBEL_TAUNT
 };
 
 struct npc_northgate_rebel : public ScriptedAI
 {
-    npc_northgate_rebel(Creature* creature) : ScriptedAI(creature) { }
+    npc_northgate_rebel(Creature* creature) : ScriptedAI(creature),
+        _lastStand(creature->GetEntry() == NPC_NORTHGATE_REBEL_LAST_STAND) { }
 
     void Reset() override
     {
@@ -2950,8 +2957,14 @@ struct npc_northgate_rebel : public ScriptedAI
     void EnterCombat(Unit* /*who*/) override
     {
         _events.ScheduleEvent(EVENT_REBEL_CLEAVE, Seconds(2));
-        _events.ScheduleEvent(EVENT_REBEL_SHOUT, Seconds(3), Seconds(10));
         _events.ScheduleEvent(EVENT_REBEL_RANGED, Seconds(1), Seconds(3));
+        if (_lastStand)
+        {
+            _events.ScheduleEvent(EVENT_REBEL_SHOUT, Seconds(10), Seconds(20));
+            _events.ScheduleEvent(EVENT_REBEL_TAUNT, Seconds(3), Seconds(10));
+        }
+        else
+            _events.ScheduleEvent(EVENT_REBEL_SHOUT, Seconds(3), Seconds(10));
     }
 
     void UpdateAI(uint32 diff) override
@@ -2995,12 +3008,36 @@ struct npc_northgate_rebel : public ScriptedAI
                         _events.Repeat(Seconds(1));
                     break;
                 case EVENT_REBEL_SHOUT:
-                    DoCastSelf(SPELL_REBEL_DEMO_SHOUT);
-                    _events.Repeat(Seconds(15), Seconds(30));
+                    if (_lastStand)
+                    {
+                        DoCastSelf(SPELL_REBEL_LAST_STAND_SHOUT);
+                        _events.Repeat(Seconds(15), Seconds(50));
+                    }
+                    else
+                    {
+                        DoCastSelf(SPELL_REBEL_DEMO_SHOUT);
+                        _events.Repeat(Seconds(15), Seconds(30));
+                    }
+                    break;
+                case EVENT_REBEL_TAUNT:
+                    if (me->IsWithinMeleeRange(me->GetVictim()))
+                    {
+                        DoCastVictim(SPELL_REBEL_TAUNT);
+                        _events.Repeat(Seconds(10), Seconds(25));
+                    }
+                    else
+                        _events.Repeat(Seconds(1));
                     break;
                 case EVENT_REBEL_RANGED:
                     if (!me->IsWithinMeleeRange(me->GetVictim()) && me->IsWithinCombatRange(me->GetVictim(), NORTHGATE_REBEL_ASSIST_RANGE))
                     {
+                        if (_lastStand)
+                        {
+                            DoCastVictim(SPELL_REBEL_SHOOT);
+                            _events.Repeat(Milliseconds(2100), Milliseconds(2800));
+                            break;
+                        }
+
                         if (roll_chance_i(50))
                             me->CastCustomSpell(me->GetVictim(), SPELL_REBEL_SHOOT, &NORTHGATE_REBEL_SHOOT_DAMAGE, nullptr, nullptr, false);
                         else
@@ -3028,8 +3065,13 @@ private:
     Unit* FindFightingStalker() const
     {
         std::list<Creature*> stalkers;
-        me->GetCreatureListWithEntryInGrid(stalkers, NPC_BLOODFANG_STALKER, NORTHGATE_REBEL_ASSIST_RANGE);
-        me->GetCreatureListWithEntryInGrid(stalkers, NPC_BLOODFANG_STALKER_SUMMON, NORTHGATE_REBEL_ASSIST_RANGE);
+        if (_lastStand)
+            me->GetCreatureListWithEntryInGrid(stalkers, NPC_FRENZIED_STALKER, NORTHGATE_REBEL_ASSIST_RANGE);
+        else
+        {
+            me->GetCreatureListWithEntryInGrid(stalkers, NPC_BLOODFANG_STALKER, NORTHGATE_REBEL_ASSIST_RANGE);
+            me->GetCreatureListWithEntryInGrid(stalkers, NPC_BLOODFANG_STALKER_SUMMON, NORTHGATE_REBEL_ASSIST_RANGE);
+        }
 
         Creature* nearest = nullptr;
         for (Creature* stalker : stalkers)
@@ -3045,6 +3087,31 @@ private:
     EventMap _events;
     uint32 _scanTimer = 0;
     bool _ranged = false;
+    bool const _lastStand;
+};
+
+/*######
+## Frenzied Stalker 35627 - Last Stand 14222
+######*/
+
+// The corpse lies 5.7 s and the stalker is back 18-30 s after it goes. One that takes on a
+// rebel does not pull the idle ones in with it.
+struct npc_frenzied_stalker : public ScriptedAI
+{
+    npc_frenzied_stalker(Creature* creature) : ScriptedAI(creature) { }
+
+    void AttackStart(Unit* who) override
+    {
+        if (who && who->GetEntry() == NPC_NORTHGATE_REBEL_LAST_STAND)
+            me->SetNoCallAssistance(true);
+
+        ScriptedAI::AttackStart(who);
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        me->DespawnOrUnsummon(BLOODFANG_STALKER_CORPSE_MS, Seconds(urand(18, 30)));
+    }
 };
 
 // 94741 Summon Bloodfang Stalker, forced on the rider by a torched 35229 (94742): the stalker
@@ -3187,6 +3254,7 @@ void AddSC_gilneas_c1()
     RegisterCreatureAI(npc_bloodfang_stalker);
     RegisterCreatureAI(npc_bloodfang_stalker_charger);
     RegisterCreatureAI(npc_northgate_rebel);
+    RegisterCreatureAI(npc_frenzied_stalker);
     RegisterSpellScript(spell_gilneas_summon_bloodfang_stalker);
     RegisterCreatureAI(npc_gilnean_crow);
 }

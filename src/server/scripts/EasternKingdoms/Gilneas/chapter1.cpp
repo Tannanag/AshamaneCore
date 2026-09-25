@@ -24,6 +24,7 @@
 #include "ObjectAccessor.h"
 #include "GameObject.h"
 #include "GameObjectAI.h"
+#include "Log.h"
 #include "Player.h"
 #include "PassiveAI.h"
 #include "PhasingHandler.h"
@@ -1651,6 +1652,7 @@ struct npc_bloodfang_ripper : public ScriptedAI
     void JustRespawned() override
     {
         _chargeTimer = 1;
+        _chargeDone = false;
     }
 
     void AttackStart(Unit* who) override
@@ -1682,22 +1684,28 @@ struct npc_bloodfang_ripper : public ScriptedAI
         me->GetMotionMaster()->MoveRandom();
     }
 
+    // A jump cut short by a knockback informs from inside MotionMaster::Mutate, where neither a
+    // new movement nor entering combat is safe; the end of the charge is handled on the next update.
     void MovementInform(uint32 type, uint32 id) override
     {
-        if ((type != POINT_MOTION_TYPE && type != EFFECT_MOTION_TYPE) || id != POINT_RIPPER_CHARGE)
-            return;
-
-        if (_stopShort)
-        {
-            me->GetMotionMaster()->MoveIdle();
-            _pauseTimer = urand(1000, 3000);
-        }
-        else
-            AttackNearestSwordsman();
+        if ((type == POINT_MOTION_TYPE || type == EFFECT_MOTION_TYPE) && id == POINT_RIPPER_CHARGE)
+            _chargeDone = true;
     }
 
     void UpdateAI(uint32 diff) override
     {
+        if (_chargeDone)
+        {
+            _chargeDone = false;
+            if (_stopShort)
+            {
+                me->GetMotionMaster()->MoveIdle();
+                _pauseTimer = urand(1000, 3000);
+            }
+            else
+                AttackNearestSwordsman();
+        }
+
         if (!me->IsInCombat())
         {
             if (_chargeTimer)
@@ -1760,6 +1768,7 @@ private:
 
     BloodfangRipperPost const* _post = nullptr;
     bool _stopShort = false;
+    bool _chargeDone = false;
     uint32 _chargeTimer = 0;
     uint32 _pauseTimer = 0;
 };
@@ -1770,7 +1779,8 @@ private:
 
 enum FromTheShadows
 {
-    NPC_GILNEAN_MASTIFF = 35631
+    NPC_GILNEAN_MASTIFF = 35631,
+    SPELL_ATTACK_LURKER = 67805
 };
 
 // 67807 Summon Gilnean Mastiff, from the quest item. Using it with the mastiff out
@@ -1785,18 +1795,31 @@ class spell_gilneas_summon_gilnean_mastiff : public SpellScript
         if (!player)
             return;
 
-        Guardian* mastiff = player->GetGuardianPet();
-        if (!mastiff || mastiff->GetEntry() != NPC_GILNEAN_MASTIFF)
+        std::list<TempSummon*> mastiffs;
+        player->GetAllMinionsByEntry(mastiffs, NPC_GILNEAN_MASTIFF);
+
+        TC_LOG_ERROR("scripts", "spell_gilneas_summon_gilnean_mastiff: %s, pet %s, quest slot %s, %u mastiff(s) controlled",
+            player->GetName().c_str(), player->GetPetGUID().ToString().c_str(),
+            player->m_SummonSlot[SUMMON_SLOT_QUEST].ToString().c_str(), uint32(mastiffs.size()));
+
+        if (mastiffs.empty())
             return;
 
         PreventHitDefaultEffect(effIndex);
-        mastiff->UnSummon();
+        for (TempSummon* mastiff : mastiffs)
+            mastiff->UnSummon();
         player->SendRemoveControlBar();
     }
 
+    // The bar holds Attack Lurker alone: no commands, no stances.
     void HandleSummon(Creature* summon)
     {
         summon->SetReactState(REACT_DEFENSIVE);
+        if (CharmInfo* charmInfo = summon->GetCharmInfo())
+        {
+            charmInfo->InitEmptyActionBar(false);
+            charmInfo->SetActionBar(ACTION_BAR_INDEX_START, SPELL_ATTACK_LURKER, ACT_PASSIVE);
+        }
         if (Player* player = GetCaster()->ToPlayer())
             player->CharmSpellInitialize();
     }
@@ -2778,12 +2801,14 @@ struct npc_bloodfang_stalker_charger : public npc_bloodfang_stalker
     void JustRespawned() override
     {
         _chargeTimer = 1;
+        _legDone = 0;
     }
 
     void Reset() override
     {
         npc_bloodfang_stalker::Reset();
         me->m_CombatDistance = 0.0f;
+        _legDone = 0;
     }
 
     void AttackStart(Unit* who) override
@@ -2804,23 +2829,33 @@ struct npc_bloodfang_stalker_charger : public npc_bloodfang_stalker
         return 3;
     }
 
+    // A knockback (the Rebel Cannon's shell) that cuts the leap short still informs, from inside
+    // MotionMaster::Mutate with the controlled slot emptied, and entering combat there reads that
+    // slot. The next leg or the attack waits for the next update.
     void MovementInform(uint32 type, uint32 id) override
     {
         if (type != POINT_MOTION_TYPE && type != EFFECT_MOTION_TYPE)
             return;
 
-        Creature* rebel = ObjectAccessor::GetCreature(*me, _rebelGUID);
-        if (!rebel || !rebel->IsAlive())
-            return;
-
-        if (id == POINT_STALKER_APPROACH)
-            FinalLeg(rebel);
-        else if (id == POINT_STALKER_ARRIVE)
-            AttackStart(rebel);
+        if (id == POINT_STALKER_APPROACH || id == POINT_STALKER_ARRIVE)
+            _legDone = id;
     }
 
     void UpdateAI(uint32 diff) override
     {
+        if (uint32 leg = _legDone)
+        {
+            _legDone = 0;
+            Creature* rebel = ObjectAccessor::GetCreature(*me, _rebelGUID);
+            if (rebel && rebel->IsAlive())
+            {
+                if (leg == POINT_STALKER_APPROACH)
+                    FinalLeg(rebel);
+                else
+                    AttackStart(rebel);
+            }
+        }
+
         if (_chargeTimer && !me->IsInCombat())
         {
             if (_chargeTimer <= diff)
@@ -2887,6 +2922,7 @@ private:
 
     ObjectGuid _rebelGUID;
     uint32 _chargeTimer = 0;
+    uint32 _legDone = 0;
 };
 
 /*######

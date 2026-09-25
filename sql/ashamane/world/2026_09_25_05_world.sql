@@ -1,0 +1,7 @@
+-- Greymane Court, Last Stand 14222: 26 Frenzied Stalkers 35627 instead of 39 (one row per
+-- spawn point; the extra rows stacked on or beside another), none spawning enraged.
+-- Needs a restart.
+-- @touched: creature 20557384,20557385,20557386,20557388,20557391,20557397,20557398,20557402,20557405,20557410,20557417,20557419,20557420; creature_addon 20557385,20557391,20557411
+
+DELETE FROM `creature` WHERE `id`=35627 AND `guid` IN (20557384,20557385,20557386,20557388,20557391,20557397,20557398,20557402,20557405,20557410,20557417,20557419,20557420);
+DELETE FROM `creature_addon` WHERE `guid` IN (20557385,20557391,20557411);

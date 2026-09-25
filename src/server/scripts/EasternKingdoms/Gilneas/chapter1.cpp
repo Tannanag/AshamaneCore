@@ -2897,7 +2897,12 @@ private:
 // already fighting (its own aggro reach would never lift the ones on the upper steps), cleaves
 // in melee, shoots or multi-shots from range, and shouts now and then. The Last Stand rebels
 // fight Frenzied Stalkers instead, shoot every 2-3 s, taunt in melee and use their own shout.
+// They also take up an idle stalker within 16 yd: creature aggro only fires when one of the
+// two moves, so a stalker standing beside a rooted rebel would otherwise wait for a player.
+// They hold READY1H with the sword and READY_RIFLE with the gun; starting an attack clears
+// the emote state, so it is set again with every weapon change.
 float const NORTHGATE_REBEL_ASSIST_RANGE = 30.0f;
+float const NORTHGATE_REBEL_LAST_STAND_REACH = 16.0f;
 
 // 59146 has no visual in this client and 21390 uses the ranged slot, which draws no weapon
 // for a creature; 6660 and 205765 fire the same shot and volley without either problem.
@@ -2933,8 +2938,7 @@ struct npc_northgate_rebel : public ScriptedAI
     {
         _events.Reset();
         _scanTimer = urand(1000, 2000);
-        _ranged = false;
-        me->SetSheath(SHEATH_STATE_MELEE);
+        SetRanged(false);
     }
 
     // The gun is only drawn for a shot if it is already in hand and the rebel is not holding
@@ -2974,7 +2978,7 @@ struct npc_northgate_rebel : public ScriptedAI
             if (_scanTimer <= diff)
             {
                 _scanTimer = urand(1000, 2000);
-                if (Unit* stalker = FindFightingStalker())
+                if (Unit* stalker = FindStalker())
                     AttackStart(stalker);
             }
             else
@@ -3060,9 +3064,11 @@ private:
     {
         _ranged = ranged;
         me->SetSheath(ranged ? SHEATH_STATE_RANGED : SHEATH_STATE_MELEE);
+        if (_lastStand)
+            me->SetUInt32Value(UNIT_NPC_EMOTESTATE, ranged ? EMOTE_STATE_READY_RIFLE : EMOTE_STATE_READY1H);
     }
 
-    Unit* FindFightingStalker() const
+    Unit* FindStalker() const
     {
         std::list<Creature*> stalkers;
         if (_lastStand)
@@ -3076,7 +3082,9 @@ private:
         Creature* nearest = nullptr;
         for (Creature* stalker : stalkers)
         {
-            if (!stalker->IsAlive() || !stalker->IsInCombat() || !me->IsWithinLOSInMap(stalker))
+            if (!stalker->IsAlive() || !me->IsWithinLOSInMap(stalker))
+                continue;
+            if (!stalker->IsInCombat() && !(_lastStand && me->IsWithinDistInMap(stalker, NORTHGATE_REBEL_LAST_STAND_REACH)))
                 continue;
             if (!nearest || me->GetDistance(stalker) < me->GetDistance(nearest))
                 nearest = stalker;

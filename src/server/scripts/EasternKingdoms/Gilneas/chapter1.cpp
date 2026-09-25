@@ -28,6 +28,7 @@
 #include "PassiveAI.h"
 #include "PhasingHandler.h"
 #include "ScriptedCreature.h"
+#include "Spell.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellScript.h"
@@ -2476,128 +2477,263 @@ private:
 ## Quest 14212 - Sacrifices
 ######*/
 
+// Crowley's Horse 35231 (67001, Crowley on seat 1) waits 2.3 s, leaps the first barricade,
+// runs the court at 12.6 yd/s, leaps the second barricade 0.9 s after reaching it and ends
+// on the cathedral steps. The 44428 from beside Tobias Mistmantle (82992) takes the rider
+// round the east side of the court at 9 yd/s and back up the steps, as often as needed.
+// Both leaps are 4 yd high. At the end the rider is set down; the core unsummons the horse
+// when its owner leaves it and Crowley when he leaves the horse.
+float const CROWLEYS_HORSE_RIDE_SPEED   = 12.6f;
+float const CROWLEYS_HORSE_2_RIDE_SPEED = 9.0f;
+float const CROWLEYS_HORSE_JUMP_APEX    = 4.0f;
+
+Position const crowleysHorseJumpPos1 = { -1714.762f, 1673.160f, 20.492f };
+Position const crowleysHorseJumpPos2 = { -1566.710f, 1708.040f, 20.485f };
+
 enum CrowleysHorse
 {
-    EVENT_JUMP_OVER_BARRICADES_1 = 1,
-    EVENT_JUMP_OVER_BARRICADES_2,
-    EVENT_MOVE_PATH_MAIN_1,
-    EVENT_MOVE_PATH_MAIN_2,
-    EVENT_MOVE_OFF_PATH = 6,
-
-    PATH_ID_CROWLEYS_HORSE_1    = 352310,
-    PATH_ID_CROWLEYS_HORSE_2    = 352311,
-    PATH_ID_CROWLEYS_HORSE_3    = 444280,
+    NPC_CROWLEYS_HORSE          = 35231,
+    NPC_CROWLEYS_HORSE_2        = 44428,
 
     SPELL_THROW_TORCH           = 67063,
-    NPC_CROWLEYS_HORSE_2        = 44428,
+
+    EVENT_HORSE_JUMP_1          = 1,
+    EVENT_HORSE_PATH_1,
+    EVENT_HORSE_JUMP_2,
+    EVENT_HORSE_PATH_2,
+    EVENT_HORSE_PATH_3,
+    EVENT_HORSE_SET_DOWN
 };
 
-Position const crowleysHorseJumpPos = { -1714.762f, 1673.16f, 20.49182f };
-Position const crowleysHorseJumpPos2 = { -1566.71f, 1708.04f, 20.4849f };
-
-class npc_crowleys_horse : public CreatureScript
+struct npc_crowleys_horse : public VehicleAI
 {
-    public:
-        npc_crowleys_horse() : CreatureScript("npc_crowleys_horse") { }
+    npc_crowleys_horse(Creature* creature) : VehicleAI(creature) { }
 
-        struct npc_crowleys_horseAI : public VehicleAI
+    void PassengerBoarded(Unit* passenger, int8 /*seatId*/, bool apply) override
+    {
+        if (!apply || passenger->GetTypeId() != TYPEID_PLAYER || _stage != STAGE_WAIT)
+            return;
+
+        me->SetControlled(true, UNIT_STATE_ROOT);
+        if (me->GetEntry() == NPC_CROWLEYS_HORSE_2)
+            _events.ScheduleEvent(EVENT_HORSE_PATH_3, Milliseconds(1850));
+        else
+            _events.ScheduleEvent(EVENT_HORSE_JUMP_1, Milliseconds(2300));
+    }
+
+    void MovementInform(uint32 type, uint32 pointId) override
+    {
+        if (type != EFFECT_MOTION_TYPE)
+            return;
+
+        if (_stage == STAGE_JUMP_1 && pointId == EVENT_JUMP)
+            _events.ScheduleEvent(EVENT_HORSE_PATH_1, Milliseconds(900));
+        else if (_stage == STAGE_PATH_1 && pointId == crowleysHorsePath1Size)
+            _events.ScheduleEvent(EVENT_HORSE_JUMP_2, Milliseconds(870));
+        else if (_stage == STAGE_JUMP_2 && pointId == EVENT_JUMP)
+            _events.ScheduleEvent(EVENT_HORSE_PATH_2, Milliseconds(200));
+        else if (_stage == STAGE_PATH_2 && pointId == crowleysHorsePath2Size)
+            _events.ScheduleEvent(EVENT_HORSE_SET_DOWN, Milliseconds(100));
+        else if (_stage == STAGE_PATH_3 && pointId == crowleysHorsePath3Size)
+            _events.ScheduleEvent(EVENT_HORSE_SET_DOWN, Milliseconds(500));
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _events.Update(diff);
+
+        while (uint32 eventId = _events.ExecuteEvent())
         {
-            npc_crowleys_horseAI(Creature* creature) : VehicleAI(creature)
+            switch (eventId)
             {
-                Initialize();
+                case EVENT_HORSE_JUMP_1:
+                    me->SetControlled(false, UNIT_STATE_ROOT);
+                    _stage = STAGE_JUMP_1;
+                    Jump(crowleysHorseJumpPos1, 16.4f);
+                    break;
+                case EVENT_HORSE_PATH_1:
+                    _stage = STAGE_PATH_1;
+                    Run(crowleysHorsePath1, crowleysHorsePath1Size, CROWLEYS_HORSE_RIDE_SPEED);
+                    break;
+                case EVENT_HORSE_JUMP_2:
+                    _stage = STAGE_JUMP_2;
+                    Jump(crowleysHorseJumpPos2, 18.0f);
+                    break;
+                case EVENT_HORSE_PATH_2:
+                    _stage = STAGE_PATH_2;
+                    Run(crowleysHorsePath2, crowleysHorsePath2Size, CROWLEYS_HORSE_RIDE_SPEED);
+                    break;
+                case EVENT_HORSE_PATH_3:
+                    me->SetControlled(false, UNIT_STATE_ROOT);
+                    _stage = STAGE_PATH_3;
+                    Run(crowleysHorsePath3, crowleysHorsePath3Size, CROWLEYS_HORSE_2_RIDE_SPEED);
+                    break;
+                case EVENT_HORSE_SET_DOWN:
+                    SetDown();
+                    break;
+                default:
+                    break;
             }
-
-            void Initialize()
-            {
-                _currentPath = 0;
-            }
-
-            void PassengerBoarded(Unit* passenger, int8 /*seatId*/, bool apply) override
-            {
-                if (apply && passenger->GetTypeId() == TYPEID_PLAYER && me->GetEntry() != NPC_CROWLEYS_HORSE_2)
-                {
-                    me->SetControlled(true, UNIT_STATE_ROOT);
-                    _events.ScheduleEvent(EVENT_JUMP_OVER_BARRICADES_1, Seconds(2));
-                }
-                else if (apply && passenger->GetTypeId() == TYPEID_PLAYER)
-                {
-                    me->SetControlled(true, UNIT_STATE_ROOT);
-                    _events.ScheduleEvent(EVENT_MOVE_OFF_PATH, Seconds(2));
-                }
-            }
-
-            void MovementInform(uint32 type, uint32 pointId) override
-            {
-                if (type == WAYPOINT_MOTION_TYPE && pointId == 14 && _currentPath == PATH_ID_CROWLEYS_HORSE_1)
-                    _events.ScheduleEvent(EVENT_JUMP_OVER_BARRICADES_2, Seconds(1));
-                else if (type == WAYPOINT_MOTION_TYPE && pointId ==  15 && _currentPath == PATH_ID_CROWLEYS_HORSE_2)
-                    _events.ScheduleEvent(EVENT_DISMOUNT_PLAYER, Milliseconds(1));
-                else if (type == WAYPOINT_MOTION_TYPE && pointId == 16 && _currentPath == PATH_ID_CROWLEYS_HORSE_3)
-                    _events.ScheduleEvent(EVENT_DISMOUNT_PLAYER, Milliseconds(1));
-            }
-
-            void UpdateAI(uint32 diff) override
-            {
-                _events.Update(diff);
-
-                while (uint32 eventId = _events.ExecuteEvent())
-                {
-                    switch (eventId)
-                    {
-                        case EVENT_JUMP_OVER_BARRICADES_1:
-                            me->SetControlled(false, UNIT_STATE_ROOT);
-                            me->GetMotionMaster()->MoveJump(crowleysHorseJumpPos, 16.0f, 18.56182f);
-                            _events.ScheduleEvent(EVENT_MOVE_PATH_MAIN_1, Seconds(2));
-                            break;
-                        case EVENT_MOVE_PATH_MAIN_1:
-                            me->GetMotionMaster()->MovePath(PATH_ID_CROWLEYS_HORSE_1, false);
-                            _currentPath = PATH_ID_CROWLEYS_HORSE_1;
-                            break;
-                        case EVENT_JUMP_OVER_BARRICADES_2:
-                            me->GetMotionMaster()->MoveJump(crowleysHorseJumpPos2, 16.0f, 18.56182f);
-                            _events.ScheduleEvent(EVENT_MOVE_PATH_MAIN_2, Seconds(2));
-                            break;
-                        case EVENT_MOVE_PATH_MAIN_2:
-                            _currentPath = PATH_ID_CROWLEYS_HORSE_2;
-                            me->GetMotionMaster()->MovePath(PATH_ID_CROWLEYS_HORSE_2, false);
-                            break;
-                        case EVENT_DISMOUNT_PLAYER:
-                        {
-                            std::vector<Unit*> storedAttackers;
-
-                            for (Unit* attacker : me->getAttackers())
-                                storedAttackers.push_back(attacker);
-
-                            for (Unit* attacker : storedAttackers)
-                            {
-                                if (Creature* creature = attacker->ToCreature())
-                                    if (creature->IsAIEnabled)
-                                        creature->AI()->EnterEvadeMode();
-                            }
-
-                            me->RemoveAurasDueToSpell(VEHICLE_SPELL_RIDE_HARDCODED);
-                            me->DespawnOrUnsummon(Seconds(5));
-                            break;
-                        }
-                        case EVENT_MOVE_OFF_PATH:
-                            me->SetControlled(false, UNIT_STATE_ROOT);
-                            _currentPath = PATH_ID_CROWLEYS_HORSE_3;
-                            me->GetMotionMaster()->MovePath(PATH_ID_CROWLEYS_HORSE_3, false);
-                            break;
-                        default:
-                            break;
-                    }
-                }
-            }
-        private:
-            EventMap _events;
-            uint32 _currentPath;
-        };
-
-        CreatureAI* GetAI(Creature* creature) const override
-        {
-            return new npc_crowleys_horseAI(creature);
         }
+    }
+
+private:
+    enum Stage
+    {
+        STAGE_WAIT,
+        STAGE_JUMP_1,
+        STAGE_PATH_1,
+        STAGE_JUMP_2,
+        STAGE_PATH_2,
+        STAGE_PATH_3,
+        STAGE_DONE
+    };
+
+    void Jump(Position const& pos, float speedXY)
+    {
+        me->GetMotionMaster()->MoveJump(pos, speedXY, std::sqrt(2.0f * Movement::gravity * CROWLEYS_HORSE_JUMP_APEX));
+    }
+
+    // The spline takes the run speed at launch.
+    void Run(Position const* path, uint32 size, float speed)
+    {
+        me->SetSpeed(MOVE_RUN, speed);
+        me->GetMotionMaster()->MoveSmoothPath(size, path, size);
+    }
+
+    // Whatever is after the horse or the rider gives up.
+    void SetDown()
+    {
+        _stage = STAGE_DONE;
+        me->SetControlled(true, UNIT_STATE_ROOT);
+
+        std::vector<Unit*> attackers(me->getAttackers().begin(), me->getAttackers().end());
+        if (Unit* rider = me->GetVehicleKit()->GetPassenger(0))
+            attackers.insert(attackers.end(), rider->getAttackers().begin(), rider->getAttackers().end());
+
+        for (Unit* attacker : attackers)
+            if (Creature* creature = attacker->ToCreature())
+                if (creature->IsAIEnabled && !creature->IsInEvadeMode())
+                    creature->AI()->EnterEvadeMode();
+
+        me->RemoveAurasDueToSpell(VEHICLE_SPELL_RIDE_HARDCODED);
+        me->DespawnOrUnsummon(Seconds(3));
+    }
+
+    EventMap _events;
+    Stage _stage = STAGE_WAIT;
+};
+
+/*######
+## Bloodfang Stalker 35229, 51277 - Sacrifices 14212
+######*/
+
+// A stalker the torch lands on, or that a Crowley's Horse passes close to, runs after the
+// horse and gives up 16 s after its last torch (or after it went for the horse, if no torch
+// came). A 51277 is called up by the rider (spell_gen_throw_torch) and goes for the horse at
+// once. Both enrage at 30 %.
+uint32 const BLOODFANG_STALKER_CHASE_MS = 16200;
+
+struct npc_bloodfang_stalker : public ScriptedAI
+{
+    npc_bloodfang_stalker(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        _enraged = false;
+        _chaseTimer = 0;
+    }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        if (Unit* horse = summoner->GetVehicleBase())
+            if (IsCrowleysHorse(horse))
+                ChaseHorse(horse);
+    }
+
+    void EnterCombat(Unit* who) override
+    {
+        if (IsCrowleysHorse(who))
+            _chaseTimer = BLOODFANG_STALKER_CHASE_MS;
+    }
+
+    void SpellHit(Unit* caster, SpellInfo const* spell) override
+    {
+        if (spell->Id != SPELL_THROW_TORCH)
+            return;
+
+        Unit* horse = IsCrowleysHorse(caster) ? caster : caster->GetVehicleBase();
+        if (IsCrowleysHorse(horse))
+            ChaseHorse(horse);
+    }
+
+    void DamageTaken(Unit* /*attacker*/, uint32& damage) override
+    {
+        if (_enraged || !me->HealthBelowPctDamaged(30, damage))
+            return;
+
+        _enraged = true;
+        DoCastSelf(SPELL_ENRAGE);
+        Talk(SAY_ENRAGE);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        if (_chaseTimer)
+        {
+            if (!IsCrowleysHorse(me->GetVictim()))
+                _chaseTimer = 0;
+            else if (_chaseTimer <= diff)
+            {
+                _chaseTimer = 0;
+                EnterEvadeMode();
+                return;
+            }
+            else
+                _chaseTimer -= diff;
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    static bool IsCrowleysHorse(Unit const* unit)
+    {
+        return unit && (unit->GetEntry() == NPC_CROWLEYS_HORSE || unit->GetEntry() == NPC_CROWLEYS_HORSE_2);
+    }
+
+    void ChaseHorse(Unit* horse)
+    {
+        if (me->GetVictim() != horse)
+            AttackStart(horse);
+        _chaseTimer = BLOODFANG_STALKER_CHASE_MS;
+    }
+
+    bool _enraged = false;
+    uint32 _chaseTimer = 0;
+};
+
+// 94741 Summon Bloodfang Stalker, forced on the rider by a torched 35229 (94742): the stalker
+// comes up anywhere within the effect radius (50 yd) of the rider, not at the rider's side.
+class spell_gilneas_summon_bloodfang_stalker : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_summon_bloodfang_stalker);
+
+    void SetDest(SpellDestination& dest)
+    {
+        Unit* caster = GetCaster();
+        Position pos = caster->GetPosition();
+        caster->MovePositionToFirstCollision(pos, GetEffectInfo(EFFECT_0)->CalcRadius(caster), frand(0.0f, 2.0f * float(M_PI)));
+        dest.Relocate(pos);
+    }
+
+    void Register() override
+    {
+        OnDestinationTargetSelect += SpellDestinationTargetSelectFn(spell_gilneas_summon_bloodfang_stalker::SetDest, EFFECT_0, TARGET_DEST_CASTER_SUMMON);
+    }
 };
 
 /*######
@@ -2716,6 +2852,8 @@ void AddSC_gilneas_c1()
     RegisterCreatureAI(npc_bloodfang_ripper_cannon_fodder);
     RegisterCreatureAI(npc_afflicted_gilnean);
     RegisterCreatureAI(npc_gilneas_bridge_guard);
-    new npc_crowleys_horse();
+    RegisterCreatureAI(npc_crowleys_horse);
+    RegisterCreatureAI(npc_bloodfang_stalker);
+    RegisterSpellScript(spell_gilneas_summon_bloodfang_stalker);
     RegisterCreatureAI(npc_gilnean_crow);
 }

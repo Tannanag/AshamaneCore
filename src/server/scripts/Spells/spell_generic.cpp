@@ -4588,9 +4588,16 @@ public:
 
 enum ThrowTorch
 {
-    CREDIT_ROUND_UP_WORGEN  = 35582,
-    SPELL_THROW_TORCH       = 67063
+    CREDIT_ROUND_UP_WORGEN                      = 35582,
+    NPC_BLOODFANG_STALKER                       = 35229,
+    SPELL_THROW_TORCH                           = 67063,
+    SPELL_FORCECAST_SUMMON_BLOODFANG_STALKER    = 94742
 };
+
+// 67063 Throw Torch, on the Crowley's Horse bar in Sacrifices 14212. The horse casts it, so the
+// rider is its charmer. Each stalker it lands on that is not already burning counts once, and
+// each 35229 it lands on has the rider call up another stalker, at most six a throw.
+uint8 const THROW_TORCH_MAX_SUMMONS = 6;
 
 class spell_gen_throw_torch : public SpellScriptLoader
 {
@@ -4603,7 +4610,7 @@ class spell_gen_throw_torch : public SpellScriptLoader
 
             bool Validate(SpellInfo const* /*spellInfo*/) override
             {
-                return ValidateSpellInfo( { SPELL_THROW_TORCH });
+                return ValidateSpellInfo( { SPELL_THROW_TORCH, SPELL_FORCECAST_SUMMON_BLOODFANG_STALKER });
             }
 
             void HandleBeforeHit(SpellMissInfo missInfo)
@@ -4611,15 +4618,27 @@ class spell_gen_throw_torch : public SpellScriptLoader
                 if (missInfo != SPELL_MISS_NONE)
                     return;
 
-                if (Player* player = GetCaster()->ToPlayer())
-                    if (GetHitUnit() && !GetHitUnit()->HasAura(SPELL_THROW_TORCH))
-                        player->KilledMonsterCredit(CREDIT_ROUND_UP_WORGEN);
+                Unit* target = GetHitUnit();
+                Player* player = GetCaster()->GetCharmerOrOwnerPlayerOrPlayerItself();
+                if (!target || !player)
+                    return;
+
+                if (!target->HasAura(SPELL_THROW_TORCH))
+                    player->KilledMonsterCredit(CREDIT_ROUND_UP_WORGEN);
+
+                if (target->GetEntry() == NPC_BLOODFANG_STALKER && _summons < THROW_TORCH_MAX_SUMMONS)
+                {
+                    ++_summons;
+                    target->CastSpell(player, SPELL_FORCECAST_SUMMON_BLOODFANG_STALKER, true);
+                }
             }
 
             void Register() override
             {
                 BeforeHit += BeforeSpellHitFn(spell_gen_throw_torch_SpellScript::HandleBeforeHit);
             }
+
+            uint8 _summons = 0;
         };
 
         SpellScript* GetSpellScript() const override

@@ -2748,13 +2748,19 @@ private:
 // spawn point whenever they spawn: they run at 8 yd/s until 50 yd from it, then either leap onto
 // it (24 yd/s, 10.5 yd apex) or sprint at 10.4 yd/s to 1 yd short, and attack on arrival. The
 // rebels cannot be hurt, so a stalker fights until the rebels or a player kill it, and is back
-// charging 1 s after its corpse goes. One that evades charges again.
+// charging 3 s after its corpse goes. One that evades runs home into the pack and charges again.
+//
+// Home stays at the spawn. Creature::CanCreatureAttack drops a victim more than ThreatRadius
+// (60 yd) + m_CombatDistance from home, and most spawns are further than that from their rebel,
+// so the combat distance is raised while the stalker fights and put back when it resets. Raising
+// it out of combat would widen its aggro reach as well.
 float const BLOODFANG_STALKER_LEAP_RANGE  = 50.0f;
 float const BLOODFANG_STALKER_LEAP_SPEED  = 24.0f;
 float const BLOODFANG_STALKER_LEAP_APEX   = 10.47f;
 float const BLOODFANG_STALKER_SPRINT      = 10.4f;
 float const BLOODFANG_STALKER_REBEL_RANGE = 120.0f;
 float const BLOODFANG_STALKER_ENGAGE_RANGE = 5.0f;
+float const BLOODFANG_STALKER_LEASH_EXTRA  = 80.0f;
 
 enum BloodfangStalkerCharger
 {
@@ -2774,14 +2780,28 @@ struct npc_bloodfang_stalker_charger : public npc_bloodfang_stalker
         _chargeTimer = 1;
     }
 
+    void Reset() override
+    {
+        npc_bloodfang_stalker::Reset();
+        me->m_CombatDistance = 0.0f;
+    }
+
+    void AttackStart(Unit* who) override
+    {
+        me->m_CombatDistance = BLOODFANG_STALKER_LEASH_EXTRA;
+        npc_bloodfang_stalker::AttackStart(who);
+    }
+
     void JustReachedHome() override
     {
+        me->m_CombatDistance = 0.0f;
         _chargeTimer = urand(1000, 3000);
     }
 
+    // the same guid comes back; right after the destroy the client slides the old model over
     uint32 RespawnAfterCorpse() const override
     {
-        return 1;
+        return 3;
     }
 
     void MovementInform(uint32 type, uint32 id) override
@@ -2796,7 +2816,7 @@ struct npc_bloodfang_stalker_charger : public npc_bloodfang_stalker
         if (id == POINT_STALKER_APPROACH)
             FinalLeg(rebel);
         else if (id == POINT_STALKER_ARRIVE)
-            Engage(rebel);
+            AttackStart(rebel);
     }
 
     void UpdateAI(uint32 diff) override
@@ -2823,15 +2843,10 @@ private:
             return;
 
         _rebelGUID = rebel->GetGUID();
-
-        // A rebel's shout or shot can pull the stalker into combat on the way; with home
-        // still at the spawn it would evade at once and run all the way back.
-        me->SetHomePosition(PointFromRebel(rebel, 1.0f));
-
         float dist = me->GetExactDist2d(rebel);
         if (dist <= BLOODFANG_STALKER_ENGAGE_RANGE)
         {
-            Engage(rebel);
+            AttackStart(rebel);
             return;
         }
 
@@ -2857,14 +2872,6 @@ private:
         Position pos = PointFromRebel(rebel, 1.0f);
         me->GetMotionMaster()->MoveCharge(pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ(),
             BLOODFANG_STALKER_SPRINT, POINT_STALKER_ARRIVE, true);
-    }
-
-    // Creature::CanCreatureAttack drops a victim more than ThreatRadius (60 yd) from home,
-    // and most spawns are further than that from their rebel.
-    void Engage(Creature* rebel)
-    {
-        me->SetHomePosition(me->GetPosition());
-        AttackStart(rebel);
     }
 
     // the point on the line from the rebel to this stalker, dist yards out from the rebel

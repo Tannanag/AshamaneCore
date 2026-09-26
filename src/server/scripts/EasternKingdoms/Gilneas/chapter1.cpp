@@ -3582,6 +3582,25 @@ class spell_gilneas_curse_of_the_worgen_lock_aura : public AuraScript
     }
 };
 
+// Last Chance at Humanity's reward spell: its script effect names the lock to lift (68630,
+// which takes 68631 with it); the other two effects are the intro completion and the step
+// out of the cell.
+class spell_gilneas_forcecast_worgen_intro_completion : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_forcecast_worgen_intro_completion);
+
+    void RemoveLock(SpellEffIndex /*effIndex*/)
+    {
+        if (Unit* target = GetHitUnit())
+            target->RemoveAurasDueToSpell(uint32(GetEffectValue()));
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_gilneas_forcecast_worgen_intro_completion::RemoveLock, EFFECT_1, SPELL_EFFECT_SCRIPT_EFFECT);
+    }
+};
+
 // The end of the Last Stand movie puts the player back on the stockade spot (72799 carries
 // the teleport) and starts the scene if the movie held it back.
 class player_duskhaven_stockade : public PlayerScript
@@ -3628,4 +3647,5 @@ void AddSC_gilneas_c1()
     RegisterCreatureAI(npc_stockade_genn_greymane);
     RegisterSpellAndAuraScriptPair(spell_gilneas_curse_of_the_worgen_lock, spell_gilneas_curse_of_the_worgen_lock_aura);
     new player_duskhaven_stockade();
+    RegisterSpellScript(spell_gilneas_forcecast_worgen_intro_completion);
 }

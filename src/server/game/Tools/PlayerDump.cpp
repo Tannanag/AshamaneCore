@@ -729,7 +729,7 @@ DumpReturn PlayerDumpReader::LoadDump(std::string const& file, uint32 account, s
             }
             case DTT_PET_TABLE:                             // pet_aura, pet_spell, pet_spell_cooldown
             {
-                std::string petIdStr = GetNth(line, GetColNumber(tn, "id"));
+                std::string petIdStr = GetNth(line, GetColNumber(tn, "guid"));
 
                 // lookup currpetid and match to new inserted pet id
                 PetIds::const_iterator petIdsItr = petIds.find(atoul(petIdStr.c_str()));

@@ -262,6 +262,7 @@ private:
 // invisible man, bones and poison fly, the thrower gets the credit and the remains despawn
 // 5.8 s later. Killing one by hand gives nothing. If Liam is not around the keg goes off
 // on its own.
+// In a fight it starts Restitching whenever it is below half health, again after each one.
 enum YouCantTakeEmAlone
 {
     NPC_PRINCE_LIAM_GREYMANE        = 36140,
@@ -275,10 +276,13 @@ enum YouCantTakeEmAlone
     SPELL_EXPLOSION_POISON          = 42266,
     SPELL_EXPLOSION_BONE            = 42267,
     SPELL_EXPLOSION_BONE_2          = 42274,
+    SPELL_RESTITCHING               = 68864,
 
-    SAY_ABOMINATION_KEG             = 0
+    SAY_ABOMINATION_KEG             = 0,
+    EMOTE_RESTITCHING               = 1
 };
 
+uint32 const RestitchingHealthPct       = 50;
 float const LiamShotRange               = 150.0f;
 uint32 const ExplosionPoisonCount       = 11;
 uint32 const ExplosionBoneCount         = 6;
@@ -332,6 +336,16 @@ struct npc_horrid_abomination : public ScriptedAI
         if (_kegged || !UpdateVictim())
             return;
 
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        if (HealthBelowPct(RestitchingHealthPct) && !me->HasAura(SPELL_RESTITCHING))
+        {
+            if (me->CastSpell(me, SPELL_RESTITCHING, false))
+                Talk(EMOTE_RESTITCHING);
+            return;
+        }
+
         DoMeleeAttackIfReady();
     }
 
@@ -344,6 +358,7 @@ private:
         _kegged = true;
         _thrower = thrower->GetGUID();
 
+        me->InterruptNonMeleeSpells(false);
         me->AttackStop();
         me->SetReactState(REACT_PASSIVE);
         me->GetMotionMaster()->Clear();

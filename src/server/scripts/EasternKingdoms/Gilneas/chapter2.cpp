@@ -20,12 +20,79 @@
 #include "Containers.h"
 #include "CreatureTextMgr.h"
 #include "Map.h"
+#include "MotionMaster.h"
+#include "MoveSpline.h"
+#include "PassiveAI.h"
 #include "Player.h"
 #include "PhaseShift.h"
 #include "Random.h"
 #include "ScriptedCreature.h"
+#include "WaypointManager.h"
 #include <array>
 #include <unordered_set>
+
+/*######
+## Duskhaven Villager 36453 - the runner
+######*/
+
+// One spawn point by Fenegan Cobbler puts out a villager who runs six legs across the
+// square at his run speed of 8 yd/s and vanishes where the route ends; the next one sets
+// off 57-75 s after the last. It is one spawn for 181, 182 and 183, so one clock whatever
+// the phase. The route is the waypoint_data path the spawn's creature_addon names, node 1
+// on the spawn point, run as a single spline from UpdateAI (JustRespawned does not fire
+// on the first grid load). On arrival the villager despawns with the rest of a freshly
+// rolled period as the respawn timer. A runner never flinches at a quake.
+uint32 const RunnerPeriodMin = 57;
+uint32 const RunnerPeriodMax = 75;
+
+struct npc_duskhaven_villager_runner : public NullCreatureAI
+{
+    npc_duskhaven_villager_runner(Creature* creature) : NullCreatureAI(creature) { }
+
+    void Reset() override
+    {
+        _alive = 0;
+        _running = false;
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _alive += diff;
+
+        if (!_running)
+        {
+            WaypointPath const* path = sWaypointMgr->GetPath(me->GetWaypointPath());
+            if (!path || path->size() < 2)
+                return;
+
+            std::vector<Position> route;
+            route.reserve(path->size());
+            for (WaypointData const* node : *path)
+                route.emplace_back(node->x, node->y, node->z);
+
+            // MoveSplineInit::Launch overwrites the first point with the current
+            // position, which is node 1: the spawn point.
+            me->GetMotionMaster()->MoveSmoothPath(POINT_ROUTE_END, route.data(), route.size(), false, false);
+            _running = true;
+            _alive = 0;
+            return;
+        }
+
+        if (!me->movespline->Finalized())
+            return;
+
+        uint32 period = urand(RunnerPeriodMin, RunnerPeriodMax);
+        uint32 ran = _alive / IN_MILLISECONDS;
+        _running = false;
+        me->DespawnOrUnsummon(0, Seconds(period > ran ? period - ran : 1));
+    }
+
+private:
+    static constexpr uint32 POINT_ROUTE_END = 1;
+
+    uint32 _alive = 0;
+    bool _running = false;
+};
 
 /*######
 ## Duskhaven quakes - phases 181 to 183
@@ -117,7 +184,7 @@ public:
             std::list<Creature*> nearby;
             player->GetCreatureListWithEntryInGrid(nearby, NPC_DUSKHAVEN_VILLAGER, VillagerFlinchRange);
             for (Creature* villager : nearby)
-                if (villager->IsAlive() && player->IsInPhase(villager))
+                if (villager->IsAlive() && player->IsInPhase(villager) && !dynamic_cast<npc_duskhaven_villager_runner*>(villager->AI()))
                     villagers.insert(villager);
         }
 
@@ -132,5 +199,6 @@ private:
 
 void AddSC_gilneas_c2()
 {
+    RegisterCreatureAI(npc_duskhaven_villager_runner);
     new map_gilneas_duskhaven_quakes();
 }

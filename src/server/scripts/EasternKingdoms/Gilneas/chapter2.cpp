@@ -28,6 +28,8 @@
 #include "PhaseShift.h"
 #include "Random.h"
 #include "ScriptedCreature.h"
+#include "SpellInfo.h"
+#include "SpellScript.h"
 #include "TaskScheduler.h"
 #include "WaypointManager.h"
 #include <array>
@@ -250,9 +252,178 @@ private:
     uint32 _quakeTimer;
 };
 
+/*######
+## Quest 14348 - You Can't Take 'Em Alone
+######*/
+
+// A keg tossed onto an abomination (69094 → 68555) makes it grumble a line and stand still
+// facing the thrower. 1.1-2.7 s later Liam fires 68559 at it from wherever he is; the bullet
+// travels at 30 yd/s and the abomination blows up where it lands: 68560 turns it into an
+// invisible man, bones and poison fly, the thrower gets the credit and the remains despawn
+// 5.8 s later. Killing one by hand gives nothing. If Liam is not around the keg goes off
+// on its own.
+enum YouCantTakeEmAlone
+{
+    NPC_PRINCE_LIAM_GREYMANE        = 36140,
+    NPC_HORRID_ABOMINATION          = 36231,
+    NPC_ABOMINATION_CREDIT          = 36233,
+
+    SPELL_TOSS_KEG                  = 69094,
+    SPELL_KEG_PLACED                = 68555,
+    SPELL_LIAM_SHOOT_ABOMINATION    = 68559,
+    SPELL_ABOMINATION_EXPLOSION     = 68560,
+    SPELL_EXPLOSION_POISON          = 42266,
+    SPELL_EXPLOSION_BONE            = 42267,
+    SPELL_EXPLOSION_BONE_2          = 42274,
+
+    SAY_ABOMINATION_KEG             = 0
+};
+
+float const LiamShotRange               = 150.0f;
+uint32 const ExplosionPoisonCount       = 11;
+uint32 const ExplosionBoneCount         = 6;
+uint32 const ExplosionBone2Count        = 4;
+Milliseconds const LiamShotDelayMin     = Milliseconds(1100);
+Milliseconds const LiamShotDelayMax     = Milliseconds(2700);
+Milliseconds const NoLiamFuse           = Milliseconds(2500);
+Milliseconds const MissedShotFuse       = Milliseconds(6000);
+uint32 const ExplosionRemainsMs         = 5800;
+
+struct npc_horrid_abomination : public ScriptedAI
+{
+    npc_horrid_abomination(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        _scheduler.CancelAll();
+        _thrower.Clear();
+        _kegged = false;
+        _exploded = false;
+        me->SetReactState(REACT_AGGRESSIVE);
+    }
+
+    void EnterEvadeMode(EvadeReason why) override
+    {
+        if (_kegged)
+            return;
+
+        ScriptedAI::EnterEvadeMode(why);
+    }
+
+    void SpellHit(Unit* caster, SpellInfo const* spell) override
+    {
+        switch (spell->Id)
+        {
+            case SPELL_KEG_PLACED:
+                KegPlaced(caster);
+                break;
+            case SPELL_LIAM_SHOOT_ABOMINATION:
+                Explode();
+                break;
+            default:
+                break;
+        }
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+
+        if (_kegged || !UpdateVictim())
+            return;
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    void KegPlaced(Unit* thrower)
+    {
+        if (_kegged)
+            return;
+
+        _kegged = true;
+        _thrower = thrower->GetGUID();
+
+        me->AttackStop();
+        me->SetReactState(REACT_PASSIVE);
+        me->GetMotionMaster()->Clear();
+        me->GetMotionMaster()->MoveIdle();
+        me->StopMoving();
+        me->SetFacingToObject(thrower);
+        Talk(SAY_ABOMINATION_KEG, thrower);
+
+        _scheduler.Schedule(LiamShotDelayMin, LiamShotDelayMax, [this](TaskContext /*context*/)
+        {
+            Creature* liam = me->FindNearestCreature(NPC_PRINCE_LIAM_GREYMANE, LiamShotRange);
+            if (!liam)
+            {
+                _scheduler.Schedule(NoLiamFuse, [this](TaskContext /*context*/) { Explode(); });
+                return;
+            }
+
+            if (!liam->IsInCombat())
+                liam->SetFacingToObject(me);
+            liam->CastSpell(me, SPELL_LIAM_SHOOT_ABOMINATION, true);
+
+            _scheduler.Schedule(MissedShotFuse, [this](TaskContext /*context*/) { Explode(); });
+        });
+    }
+
+    void Explode()
+    {
+        if (!_kegged || _exploded)
+            return;
+
+        _exploded = true;
+        _scheduler.CancelAll();
+
+        me->RemoveAurasDueToSpell(SPELL_KEG_PLACED);
+        DoCastSelf(SPELL_ABOMINATION_EXPLOSION, true);
+        for (uint32 i = 0; i < ExplosionPoisonCount; ++i)
+            DoCastSelf(SPELL_EXPLOSION_POISON, true);
+        for (uint32 i = 0; i < ExplosionBoneCount; ++i)
+            DoCastSelf(SPELL_EXPLOSION_BONE, true);
+        for (uint32 i = 0; i < ExplosionBone2Count; ++i)
+            DoCastSelf(SPELL_EXPLOSION_BONE_2, true);
+
+        if (Player* thrower = ObjectAccessor::GetPlayer(*me, _thrower))
+            thrower->KilledMonsterCredit(NPC_ABOMINATION_CREDIT);
+
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC | UNIT_FLAG_NOT_SELECTABLE);
+        me->DespawnOrUnsummon(ExplosionRemainsMs);
+    }
+
+    TaskScheduler _scheduler;
+    ObjectGuid _thrower;
+    bool _kegged = false;
+    bool _exploded = false;
+};
+
+// Black Gunpowder Keg 49202: only onto a Horrid Abomination that does not already carry one.
+class spell_gilneas_toss_keg : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_toss_keg);
+
+    SpellCastResult CheckTarget()
+    {
+        Unit* target = GetExplTargetUnit();
+        if (!target || target->GetEntry() != NPC_HORRID_ABOMINATION || !target->IsAlive() || target->HasAura(SPELL_KEG_PLACED))
+            return SPELL_FAILED_BAD_TARGETS;
+
+        return SPELL_CAST_OK;
+    }
+
+    void Register() override
+    {
+        OnCheckCast += SpellCheckCastFn(spell_gilneas_toss_keg::CheckTarget);
+    }
+};
+
 void AddSC_gilneas_c2()
 {
     RegisterCreatureAI(npc_duskhaven_villager_runner);
     RegisterCreatureAI(npc_duskhaven_krennan_aranas);
     new map_gilneas_duskhaven_quakes();
+    RegisterCreatureAI(npc_horrid_abomination);
+    RegisterSpellScript(spell_gilneas_toss_keg);
 }

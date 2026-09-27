@@ -419,6 +419,298 @@ class spell_gilneas_toss_keg : public SpellScript
     }
 };
 
+/*######
+## Duskhaven square - Liam and the watchmen against the Forsaken Invaders, phase 182
+######*/
+
+// Neither side can finish the other: the invaders, Liam and the watchmen all stop at 85 %
+// against NPCs (creature_sparring_template), so the fighting in the square only ends when a
+// player kills an invader. The watchmen are rooted by their template and answer whatever
+// comes at them with Shoot and Cleave (SmartAI).
+enum DuskhavenSquare
+{
+    NPC_FORSAKEN_INVADER            = 34511,
+    NPC_DUSKHAVEN_WATCHMAN          = 36211,
+
+    SPELL_LIAM_THROW_BOTTLE         = 68552,
+    SPELL_LIAM_SHOOT                = 6660,
+
+    EVENT_LIAM_SCAN                 = 1,
+    EVENT_LIAM_SHOOT,
+    EVENT_LIAM_CHARGE,
+    EVENT_LIAM_NEXT_TARGET
+};
+
+// Liam takes on every invader that comes within 25 yd of his post, one at a time and only the
+// ones he picks: he throws a bottle at it (a 4 s stun), shoots it 2.5 s later and runs in
+// 2.4 s after that. 8-20 s into a fight he picks the next one the same way; with nobody left
+// in reach he goes back to his post. His react state is passive so that an invader on his
+// threat list never pulls him off the one he chose.
+float const LiamReach               = 25.0f;
+float const LiamBottleRange         = 50.0f;
+float const LiamShootMinRange       = 5.0f;
+float const LiamShootMaxRange       = 30.0f;
+
+struct npc_duskhaven_prince_liam : public ScriptedAI
+{
+    npc_duskhaven_prince_liam(Creature* creature) : ScriptedAI(creature)
+    {
+        me->SetNoCallAssistance(true);
+    }
+
+    void Reset() override
+    {
+        _events.Reset();
+        _next.Clear();
+        me->SetReactState(REACT_PASSIVE);
+        _events.ScheduleEvent(EVENT_LIAM_SCAN, Seconds(1));
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _events.Update(diff);
+
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_LIAM_SCAN:
+                    if (!me->GetVictim() && _next.IsEmpty() && !me->IsInEvadeMode())
+                    {
+                        if (Creature* invader = FindInvader())
+                            TakeOn(invader);
+                        else if (me->IsInCombat())
+                            EnterEvadeMode(EVADE_REASON_NO_HOSTILES);
+                    }
+                    _events.Repeat(Seconds(1));
+                    break;
+                case EVENT_LIAM_SHOOT:
+                    if (Creature* invader = GetNext())
+                    {
+                        float dist = me->GetDistance(invader);
+                        if (dist > LiamShootMinRange && dist < LiamShootMaxRange)
+                            me->CastSpell(invader, SPELL_LIAM_SHOOT, false);
+                        _events.ScheduleEvent(EVENT_LIAM_CHARGE, Milliseconds(2400));
+                    }
+                    else
+                        _next.Clear();
+                    break;
+                case EVENT_LIAM_CHARGE:
+                    if (Creature* invader = GetNext())
+                    {
+                        AttackStart(invader);
+                        _events.ScheduleEvent(EVENT_LIAM_NEXT_TARGET, Seconds(8), Seconds(20));
+                    }
+                    _next.Clear();
+                    break;
+                case EVENT_LIAM_NEXT_TARGET:
+                    if (Creature* invader = FindInvader())
+                        TakeOn(invader);
+                    else
+                        _events.Repeat(Seconds(3));
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        if (!UpdateVictim() || !me->GetVictim())
+            return;
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    void TakeOn(Creature* invader)
+    {
+        _events.CancelEvent(EVENT_LIAM_NEXT_TARGET);
+        _next = invader->GetGUID();
+        if (me->IsWithinDistInMap(invader, LiamBottleRange))
+            me->CastSpell(invader, SPELL_LIAM_THROW_BOTTLE, false);
+        _events.ScheduleEvent(EVENT_LIAM_SHOOT, Milliseconds(2500));
+    }
+
+    Creature* GetNext() const
+    {
+        Creature* invader = ObjectAccessor::GetCreature(*me, _next);
+        if (!invader || !invader->IsAlive() || !InReach(invader))
+            return nullptr;
+        return invader;
+    }
+
+    bool InReach(Creature const* invader) const
+    {
+        return invader->GetExactDist2d(&me->GetHomePosition()) <= LiamReach;
+    }
+
+    // One that is already hitting him comes first, then the nearest.
+    Creature* FindInvader() const
+    {
+        std::list<Creature*> invaders;
+        me->GetCreatureListWithEntryInGrid(invaders, NPC_FORSAKEN_INVADER, LiamReach + me->GetExactDist2d(&me->GetHomePosition()));
+
+        Creature* best = nullptr;
+        bool bestOnMe = false;
+        for (Creature* invader : invaders)
+        {
+            if (!invader->IsAlive() || invader == me->GetVictim() || !InReach(invader))
+                continue;
+            if (!me->IsValidAttackTarget(invader) || !me->IsWithinLOSInMap(invader))
+                continue;
+
+            bool onMe = invader->GetVictim() == me;
+            if (!best || (onMe && !bestOnMe) || (onMe == bestOnMe && me->GetDistance(invader) < me->GetDistance(best)))
+            {
+                best = invader;
+                bestOnMe = onMe;
+            }
+        }
+        return best;
+    }
+
+    EventMap _events;
+    ObjectGuid _next;
+};
+
+// A runner waits 3.6 s where it appears, runs its route into the square at 6 yd/s and goes for
+// the nearest watchman or Liam, preferring one that nobody else is on yet. Once it has got
+// there, the square is its home: it stays after a fight and takes on the next defender. One
+// that is pulled away before it arrives goes back to where it appeared and sets off again.
+// Until it arrives the defenders are 60-130 yd from its home, past the leash, so while it
+// fights its combat distance is raised.
+struct ForsakenInvaderRoute
+{
+    Position Spawn;
+    Position Arrival;
+};
+
+std::array<ForsakenInvaderRoute, 3> const ForsakenInvaderRoutes =
+{ {
+    { { -2001.531f, 2276.880f, 31.169f }, { -1941.788f, 2288.373f, 38.950f } },
+    { { -2037.419f, 2414.785f, 14.116f }, { -1934.698f, 2333.321f, 34.996f } },
+    { { -2032.931f, 2391.498f, 17.787f }, { -1953.416f, 2318.434f, 34.502f } }
+} };
+
+uint32 const InvaderRunnerWaitMs        = 3600;
+uint32 const InvaderRunnerScanMs        = 2000;
+float const InvaderRunnerDefenderReach  = 30.0f;
+float const InvaderRunnerLeashExtra     = 100.0f;
+
+struct npc_forsaken_invader_runner : public ScriptedAI
+{
+    npc_forsaken_invader_runner(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        me->m_CombatDistance = 0.0f;
+        _route = nullptr;
+
+        float x, y, z;
+        me->GetRespawnPosition(x, y, z);
+        Position spawn(x, y, z);
+        for (ForsakenInvaderRoute const& route : ForsakenInvaderRoutes)
+            if (route.Spawn.GetExactDist2d(&spawn) < 1.0f)
+                _route = &route;
+
+        _posted = _route && me->GetHomePosition().GetExactDist2d(&_route->Arrival) < 1.0f;
+        _running = false;
+        _arrived = false;
+        _timer = _posted ? InvaderRunnerScanMs : InvaderRunnerWaitMs;
+    }
+
+    void JustReachedHome() override
+    {
+        me->m_CombatDistance = 0.0f;
+    }
+
+    void AttackStart(Unit* who) override
+    {
+        if (!who)
+            return;
+
+        me->SetNoCallAssistance(true);
+        if (!_posted)
+            me->m_CombatDistance = InvaderRunnerLeashExtra;
+        _running = false;
+
+        ScriptedAI::AttackStart(who);
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type == POINT_MOTION_TYPE && id == POINT_ARRIVAL)
+            _arrived = true;
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (UpdateVictim())
+        {
+            DoMeleeAttackIfReady();
+            return;
+        }
+
+        if (!_route || me->IsInEvadeMode())
+            return;
+
+        if (_arrived)
+        {
+            _arrived = false;
+            _running = false;
+            _posted = true;
+            me->SetHomePosition(me->GetPosition());
+            _timer = 0;
+        }
+
+        if (_running)
+            return;
+
+        if (_timer > diff)
+        {
+            _timer -= diff;
+            return;
+        }
+
+        if (_posted)
+        {
+            _timer = InvaderRunnerScanMs;
+            if (Unit* defender = FindDefender())
+                AttackStart(defender);
+            return;
+        }
+
+        _running = true;
+        me->GetMotionMaster()->MovePoint(POINT_ARRIVAL, _route->Arrival);
+    }
+
+private:
+    static constexpr uint32 POINT_ARRIVAL = 1;
+
+    Unit* FindDefender() const
+    {
+        std::list<Creature*> defenders;
+        me->GetCreatureListWithEntryInGrid(defenders, NPC_DUSKHAVEN_WATCHMAN, InvaderRunnerDefenderReach);
+        me->GetCreatureListWithEntryInGrid(defenders, NPC_PRINCE_LIAM_GREYMANE, InvaderRunnerDefenderReach);
+
+        Creature* best = nullptr;
+        for (Creature* defender : defenders)
+        {
+            if (!defender->IsAlive() || !me->IsValidAttackTarget(defender) || !me->IsWithinLOSInMap(defender))
+                continue;
+            if (!best || defender->getAttackers().size() < best->getAttackers().size()
+                || (defender->getAttackers().size() == best->getAttackers().size() && me->GetDistance(defender) < me->GetDistance(best)))
+                best = defender;
+        }
+        return best;
+    }
+
+    ForsakenInvaderRoute const* _route = nullptr;
+    uint32 _timer = 0;
+    bool _posted = false;
+    bool _running = false;
+    bool _arrived = false;
+};
+
 void AddSC_gilneas_c2()
 {
     RegisterCreatureAI(npc_duskhaven_villager_runner);
@@ -426,4 +718,6 @@ void AddSC_gilneas_c2()
     new map_gilneas_duskhaven_quakes();
     RegisterCreatureAI(npc_horrid_abomination);
     RegisterSpellScript(spell_gilneas_toss_keg);
+    RegisterCreatureAI(npc_duskhaven_prince_liam);
+    RegisterCreatureAI(npc_forsaken_invader_runner);
 }

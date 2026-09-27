@@ -22,11 +22,13 @@
 #include "Map.h"
 #include "MotionMaster.h"
 #include "MoveSpline.h"
+#include "ObjectAccessor.h"
 #include "PassiveAI.h"
 #include "Player.h"
 #include "PhaseShift.h"
 #include "Random.h"
 #include "ScriptedCreature.h"
+#include "TaskScheduler.h"
 #include "WaypointManager.h"
 #include <array>
 #include <unordered_set>
@@ -92,6 +94,57 @@ private:
 
     uint32 _alive = 0;
     bool _running = false;
+};
+
+/*######
+## Quest 14313 - Among Humans Again, the turn-in
+######*/
+
+// Gwen welcomes the player back in the tick the quest is handed in to Krennan, and
+// Krennan adds his warning 6.7 s later. Each turn-in runs its own pair of lines.
+enum AmongHumansAgain
+{
+    QUEST_AMONG_HUMANS_AGAIN        = 14313,
+
+    NPC_GWEN_ARMSTEAD               = 34571,
+
+    SAY_GWEN_WELCOME_BACK           = 0,
+    SAY_KRENNAN_EXERCISE_CAUTION    = 0
+};
+
+float const GwenSearchRange = 15.0f;
+
+struct npc_duskhaven_krennan_aranas : public ScriptedAI
+{
+    npc_duskhaven_krennan_aranas(Creature* creature) : ScriptedAI(creature) { }
+
+    void sQuestReward(Player* player, Quest const* quest, uint32 /*opt*/) override
+    {
+        if (quest->GetQuestId() != QUEST_AMONG_HUMANS_AGAIN)
+            return;
+
+        if (Creature* gwen = me->FindNearestCreature(NPC_GWEN_ARMSTEAD, GwenSearchRange))
+            gwen->AI()->Talk(SAY_GWEN_WELCOME_BACK, player);
+
+        ObjectGuid playerGuid = player->GetGUID();
+        _scheduler.Schedule(Milliseconds(6700), [this, playerGuid](TaskContext /*context*/)
+        {
+            Talk(SAY_KRENNAN_EXERCISE_CAUTION, ObjectAccessor::GetPlayer(*me, playerGuid));
+        });
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+
+        if (!UpdateVictim())
+            return;
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    TaskScheduler _scheduler;
 };
 
 /*######
@@ -200,5 +253,6 @@ private:
 void AddSC_gilneas_c2()
 {
     RegisterCreatureAI(npc_duskhaven_villager_runner);
+    RegisterCreatureAI(npc_duskhaven_krennan_aranas);
     new map_gilneas_duskhaven_quakes();
 }

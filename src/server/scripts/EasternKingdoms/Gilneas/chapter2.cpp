@@ -28,7 +28,6 @@
 #include "PhaseShift.h"
 #include "Random.h"
 #include "ScriptedCreature.h"
-#include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellScript.h"
 #include "TaskScheduler.h"
@@ -750,26 +749,6 @@ private:
     bool _arrived = false;
 };
 
-// Liam's shot at a kegged abomination. Its own visual takes the bullet from the caster's
-// ammo, and his gun has none in this client, so the missile drew as a cube; it flies
-// with the bullet of his ordinary Shoot 6660 instead.
-uint32 const LiamShootSpellXSpellVisual = 82928;
-
-class spell_gilneas_liam_shoot_abomination : public SpellScript
-{
-    PrepareSpellScript(spell_gilneas_liam_shoot_abomination);
-
-    void UseShootVisual()
-    {
-        GetSpell()->m_SpellVisual = LiamShootSpellXSpellVisual;
-    }
-
-    void Register() override
-    {
-        BeforeCast += SpellCastFn(spell_gilneas_liam_shoot_abomination::UseShootVisual);
-    }
-};
-
 void AddSC_gilneas_c2()
 {
     RegisterCreatureAI(npc_duskhaven_villager_runner);
@@ -777,7 +756,6 @@ void AddSC_gilneas_c2()
     new map_gilneas_duskhaven_quakes();
     RegisterCreatureAI(npc_horrid_abomination);
     RegisterSpellScript(spell_gilneas_toss_keg);
-    RegisterSpellScript(spell_gilneas_liam_shoot_abomination);
     RegisterCreatureAI(npc_duskhaven_prince_liam);
     RegisterCreatureAI(npc_forsaken_invader_runner);
 }

@@ -28,9 +28,12 @@
 #include "PhaseShift.h"
 #include "Random.h"
 #include "ScriptedCreature.h"
+#include "SpellAuras.h"
 #include "SpellInfo.h"
+#include "Spell.h"
 #include "SpellScript.h"
 #include "TaskScheduler.h"
+#include "Vehicle.h"
 #include "WaypointManager.h"
 #include <array>
 #include <unordered_set>
@@ -957,6 +960,315 @@ class spell_gilneas_save_the_children : public SpellScript
     }
 };
 
+/*######
+## Forsaken Catapult 36283 and Forsaken Machinist 36292 - the shore in phase 182
+######*/
+
+// While its Machinist sits in seat 2 a catapult lobs a Fiery Boulder every 4.8-9.7 s at one
+// of the triggers round the Allens' farmstead. With the Machinist dead a player can ride it
+// (seat 0) and drive it about the Duskmist Shore. Launch, aimed at a ship's deck, moves the
+// player to seat 1 and throws them onto the deck 1.5 s later; aimed anywhere else, the player
+// says they have to aim for the ships and nothing happens. Driven off the shore, the catapult
+// warns once and throws the player out and vanishes if still off it 7.8 s later. A catapult
+// somebody has left vanishes 6.9 s later (8.3 s after a launch) and is back a minute later
+// with a new Machinist.
+enum ForsakenCatapult
+{
+    NPC_GENERIC_TRIGGER_AOI         = 36286,
+    NPC_GENERIC_TRIGGER_GIGANTIC    = 36449,
+
+    AREA_DUSKMIST_SHORE             = 5720,
+
+    SPELL_FIERY_BOULDER             = 68591,
+    SPELL_RIDE_FORSAKEN_CATAPULT    = 69434,
+    SPELL_CATAPULT_LAUNCH_SAFE_FALL = 66251,
+
+    SEAT_CATAPULT_DRIVER            = 0,
+    SEAT_CATAPULT_LAUNCH            = 1,
+    SEAT_CATAPULT_MACHINIST         = 2,
+
+    SAY_RETURN_TO_THE_SHORE         = 0,
+    BCT_AIM_FOR_THE_SHIPS           = 36408,
+
+    DATA_CATAPULT_BOARDABLE         = 1
+};
+
+// The triggers standing on the two Forsaken ships' decks. Boulders never go there; a launch
+// has to come down within its dummy radius of one.
+std::array<Position, 9> const ForsakenShipDecks =
+{ {
+    { -2101.91f, 2688.91f, 19.32f },
+    { -2114.29f, 2679.66f, 14.27f },
+    { -2127.53f, 2664.09f,  8.34f },
+    { -2137.02f, 2655.30f, 20.10f },
+    { -2149.62f, 2644.01f, 26.59f },
+    { -2202.28f, 2589.49f, 19.64f },
+    { -2215.69f, 2580.56f, 14.62f },
+    { -2229.24f, 2565.48f,  8.75f },
+    { -2238.09f, 2557.53f, 20.49f }
+} };
+
+uint32 const BoulderIntervalMinMs       = 4800;
+uint32 const BoulderIntervalMaxMs       = 9700;
+uint32 const ShoreCheckMs               = 1000;
+uint32 const OffShoreGraceMs            = 7800;
+uint32 const CatapultLeftDespawnMs      = 6900;
+uint32 const CatapultLaunchDespawnMs    = 8300;
+Milliseconds const CatapultThrowDelay   = Milliseconds(1540);
+Seconds const CatapultRespawn           = Seconds(60);
+float const ShipDeckTriggerMatch        = 1.0f;
+// Used only when the cast carries no trajectory (a GM .cast): an ordinary throw.
+float const LaunchDefaultSpeedXY        = 59.0f;
+float const LaunchDefaultSpeedZ         = 11.0f;
+
+static bool IsNearShipDeck(Position const& pos, float radius)
+{
+    for (Position const& deck : ForsakenShipDecks)
+        if (deck.GetExactDist(&pos) <= radius)
+            return true;
+    return false;
+}
+
+struct npc_forsaken_catapult : public NullCreatureAI
+{
+    npc_forsaken_catapult(Creature* creature) : NullCreatureAI(creature)
+    {
+        Init();
+    }
+
+    void JustRespawned() override
+    {
+        Init();
+    }
+
+    uint32 GetData(uint32 type) const override
+    {
+        if (type != DATA_CATAPULT_BOARDABLE)
+            return 0;
+
+        Vehicle* kit = me->GetVehicleKit();
+        return !_spent && kit && !kit->IsVehicleInUse() ? 1 : 0;
+    }
+
+    void PassengerBoarded(Unit* passenger, int8 /*seatId*/, bool apply) override
+    {
+        // The Machinist is seated with the players' 60 s ride spell; he stays until he dies.
+        if (apply && passenger->GetTypeId() != TYPEID_PLAYER)
+        {
+            if (Aura* ride = me->GetAura(SPELL_RIDE_FORSAKEN_CATAPULT, passenger->GetGUID()))
+            {
+                ride->SetMaxDuration(-1);
+                ride->SetDuration(-1);
+            }
+            return;
+        }
+
+        if (apply || passenger->GetTypeId() != TYPEID_PLAYER)
+            return;
+
+        // Vehicle::RemovePassenger puts the click flag back after every seat it frees.
+        if (!_spent)
+            Spend(CatapultLeftDespawnMs);
+        me->RemoveFlag64(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+    }
+
+    void StartLaunch(Player* player, Position const& dest, float speedXY, float speedZ)
+    {
+        Spend(CatapultLaunchDespawnMs);
+        player->ChangeSeat(SEAT_CATAPULT_LAUNCH);
+
+        ObjectGuid playerGuid = player->GetGUID();
+        _scheduler.Schedule(CatapultThrowDelay, [this, playerGuid, dest, speedXY, speedZ](TaskContext /*context*/)
+        {
+            Player* player = ObjectAccessor::GetPlayer(*me, playerGuid);
+            if (!player || player->GetVehicleBase() != me)
+                return;
+
+            DoCastSelf(SPELL_CATAPULT_LAUNCH_SAFE_FALL, true);
+            player->ExitVehicle();
+            player->GetMotionMaster()->MoveJump(dest, speedXY, speedZ);
+        });
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+
+        Vehicle* kit = me->GetVehicleKit();
+        if (_spent || !kit)
+            return;
+
+        if (Unit* driver = kit->GetPassenger(SEAT_CATAPULT_DRIVER))
+        {
+            if (Player* player = driver->ToPlayer())
+                CheckShore(player, diff);
+            return;
+        }
+
+        Unit* machinist = kit->GetPassenger(SEAT_CATAPULT_MACHINIST);
+        if (!machinist || !machinist->IsAlive())
+            return;
+
+        if (_boulderTimer > diff)
+        {
+            _boulderTimer -= diff;
+            return;
+        }
+
+        _boulderTimer = urand(BoulderIntervalMinMs, BoulderIntervalMaxMs);
+        DoCastSelf(SPELL_FIERY_BOULDER, true);
+    }
+
+private:
+    void Init()
+    {
+        _scheduler.CancelAll();
+        _boulderTimer = urand(0, BoulderIntervalMinMs);
+        _shoreTimer = ShoreCheckMs;
+        _offShoreMs = 0;
+        _warned = false;
+        _spent = false;
+    }
+
+    void Spend(uint32 despawnMs)
+    {
+        _spent = true;
+        me->RemoveFlag64(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+        me->DespawnOrUnsummon(despawnMs, CatapultRespawn);
+    }
+
+    void CheckShore(Player* player, uint32 diff)
+    {
+        if (_warned)
+            _offShoreMs += diff;
+
+        if (_shoreTimer > diff)
+        {
+            _shoreTimer -= diff;
+            return;
+        }
+        _shoreTimer = ShoreCheckMs;
+
+        if (me->GetAreaIdFromPosition() == AREA_DUSKMIST_SHORE)
+        {
+            _warned = false;
+            _offShoreMs = 0;
+            return;
+        }
+
+        if (!_warned)
+        {
+            Talk(SAY_RETURN_TO_THE_SHORE, player);
+            _warned = true;
+            return;
+        }
+
+        if (_offShoreMs < OffShoreGraceMs)
+            return;
+
+        _spent = true;
+        player->ExitVehicle();
+        me->DespawnOrUnsummon(0, CatapultRespawn);
+    }
+
+    TaskScheduler _scheduler;
+    uint32 _boulderTimer = 0;
+    uint32 _shoreTimer = 0;
+    uint32 _offShoreMs = 0;
+    bool _warned = false;
+    bool _spent = false;
+};
+
+// 69434 Ride Forsaken Catapult: a player only gets into a catapult nobody sits in, the Machinist
+// included. The Machinist himself is seated with it too.
+class spell_gilneas_ride_forsaken_catapult : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_ride_forsaken_catapult);
+
+    SpellCastResult CheckCatapult()
+    {
+        if (GetCaster()->GetTypeId() != TYPEID_PLAYER)
+            return SPELL_CAST_OK;
+
+        Creature* catapult = GetExplTargetUnit() ? GetExplTargetUnit()->ToCreature() : nullptr;
+        if (!catapult || !catapult->IsAIEnabled || !catapult->AI()->GetData(DATA_CATAPULT_BOARDABLE))
+            return SPELL_FAILED_BAD_TARGETS;
+
+        return SPELL_CAST_OK;
+    }
+
+    void Register() override
+    {
+        OnCheckCast += SpellCheckCastFn(spell_gilneas_ride_forsaken_catapult::CheckCatapult);
+    }
+};
+
+// 68591 Fiery Boulder: one of the farmstead triggers, never a ship's deck.
+class spell_gilneas_fiery_boulder : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_fiery_boulder);
+
+    void SelectTarget(std::list<WorldObject*>& targets)
+    {
+        targets.remove_if([](WorldObject* target)
+        {
+            if (target->GetEntry() != NPC_GENERIC_TRIGGER_AOI && target->GetEntry() != NPC_GENERIC_TRIGGER_GIGANTIC)
+                return true;
+            return IsNearShipDeck(*target, ShipDeckTriggerMatch);
+        });
+        Trinity::Containers::RandomResize(targets, 1);
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_gilneas_fiery_boulder::SelectTarget, EFFECT_0, TARGET_UNIT_SRC_AREA_ENTRY);
+    }
+};
+
+// 68659 Launch: refused unless it comes down on a ship's deck. The seat change its force cast
+// 96114 asks for is done here: a second ride aura on the same catapult would trip the
+// assertion in Unit::_EnterVehicle.
+class spell_gilneas_catapult_launch : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_catapult_launch);
+
+    SpellCastResult CheckShip()
+    {
+        WorldLocation const* dest = GetExplTargetDest();
+        if (dest && IsNearShipDeck(*dest, GetSpellInfo()->GetEffect(EFFECT_0)->CalcRadius()))
+            return SPELL_CAST_OK;
+
+        if (Player* player = GetCaster()->GetCharmerOrOwnerPlayerOrPlayerItself())
+            player->Say(BCT_AIM_FOR_THE_SHIPS, player);
+        return SPELL_FAILED_DONT_REPORT;
+    }
+
+    void HandleLaunch(SpellEffIndex effIndex)
+    {
+        PreventHitDefaultEffect(effIndex);
+
+        Player* player = GetHitPlayer();
+        Creature* catapult = GetCaster()->ToCreature();
+        SpellCastTargets const& targets = GetSpell()->m_targets;
+        if (!player || !catapult || !targets.HasDst())
+            return;
+
+        npc_forsaken_catapult* ai = dynamic_cast<npc_forsaken_catapult*>(catapult->AI());
+        if (!ai)
+            return;
+
+        float speedXY = targets.HasTraj() ? targets.GetSpeedXY() : LaunchDefaultSpeedXY;
+        float speedZ = targets.HasTraj() ? targets.GetSpeedZ() : LaunchDefaultSpeedZ;
+        ai->StartLaunch(player, *targets.GetDstPos(), speedXY, speedZ);
+    }
+
+    void Register() override
+    {
+        OnCheckCast += SpellCheckCastFn(spell_gilneas_catapult_launch::CheckShip);
+        OnEffectHitTarget += SpellEffectFn(spell_gilneas_catapult_launch::HandleLaunch, EFFECT_1, SPELL_EFFECT_FORCE_CAST);
+    }
+};
+
 void AddSC_gilneas_c2()
 {
     RegisterCreatureAI(npc_duskhaven_villager_runner);
@@ -969,4 +1281,8 @@ void AddSC_gilneas_c2()
     RegisterCreatureAI(npc_forsaken_footsoldier);
     RegisterCreatureAI(npc_gilneas_frightened_child);
     RegisterSpellScript(spell_gilneas_save_the_children);
+    RegisterCreatureAI(npc_forsaken_catapult);
+    RegisterSpellScript(spell_gilneas_ride_forsaken_catapult);
+    RegisterSpellScript(spell_gilneas_fiery_boulder);
+    RegisterSpellScript(spell_gilneas_catapult_launch);
 }

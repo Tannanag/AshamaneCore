@@ -1002,13 +1002,16 @@ class spell_gilneas_save_the_children : public SpellScript
 // says they have to aim for the ships and nothing happens. Driven off the shore, the catapult
 // warns once and throws the player out and vanishes if still off it 7.8 s later. A catapult
 // somebody has left vanishes 6.9 s later (8.3 s after a launch) and is back a minute later
-// with a new Machinist.
+// with a new Machinist. While its Machinist is aboard the catapult is Horde and cannot be
+// clicked; once he is dead it turns friendly and clickable, and back again when its rider is out.
 enum ForsakenCatapult
 {
     NPC_GENERIC_TRIGGER_AOI         = 36286,
     NPC_GENERIC_TRIGGER_GIGANTIC    = 36449,
 
     AREA_DUSKMIST_SHORE             = 5720,
+
+    FACTION_CATAPULT_UNMANNED       = 35,
 
     SPELL_FIERY_BOULDER             = 68591,
     SPELL_RIDE_FORSAKEN_CATAPULT    = 69434,
@@ -1081,21 +1084,31 @@ struct npc_forsaken_catapult : public NullCreatureAI
         return !_spent && kit && !kit->IsVehicleInUse() ? 1 : 0;
     }
 
-    void PassengerBoarded(Unit* passenger, int8 /*seatId*/, bool apply) override
+    void PassengerBoarded(Unit* passenger, int8 seatId, bool apply) override
     {
-        // The Machinist is seated with the players' 60 s ride spell; he stays until he dies.
-        if (apply && passenger->GetTypeId() != TYPEID_PLAYER)
+        if (passenger->GetTypeId() != TYPEID_PLAYER)
         {
-            if (Aura* ride = me->GetAura(SPELL_RIDE_FORSAKEN_CATAPULT, passenger->GetGUID()))
+            // The Machinist is seated with the players' 60 s ride spell; he stays until he dies.
+            if (apply)
             {
-                ride->SetMaxDuration(-1);
-                ride->SetDuration(-1);
+                if (Aura* ride = me->GetAura(SPELL_RIDE_FORSAKEN_CATAPULT, passenger->GetGUID()))
+                {
+                    ride->SetMaxDuration(-1);
+                    ride->SetDuration(-1);
+                }
             }
+            else if (!_spent && me->IsAlive())
+                SetManned(false);
             return;
         }
 
-        if (apply || passenger->GetTypeId() != TYPEID_PLAYER)
+        if (apply)
             return;
+
+        // Vehicle::RemovePassenger has just put back the faction from before the ride. During a
+        // launch the rider only moves from the driver's seat to the launch seat.
+        if (!_launching || seatId == SEAT_CATAPULT_LAUNCH)
+            SetManned(true);
 
         // Vehicle::RemovePassenger puts the click flag back after every seat it frees.
         if (!_spent)
@@ -1105,6 +1118,7 @@ struct npc_forsaken_catapult : public NullCreatureAI
 
     void StartLaunch(Player* player, Position const& dest, float speedXY, float speedZ)
     {
+        _launching = true;
         Spend(CatapultLaunchDespawnMs);
         player->ChangeSeat(SEAT_CATAPULT_LAUNCH);
 
@@ -1156,6 +1170,7 @@ private:
         // The client offers the ride on a unit it cannot otherwise interact with only when the
         // unit names its click spell here; the core never fills the field.
         me->SetUInt32Value(UNIT_FIELD_INTERACT_SPELLID, SPELL_RIDE_FORSAKEN_CATAPULT);
+        SetManned(true);
 
         _scheduler.CancelAll();
         _boulderTimer = urand(0, BoulderIntervalMinMs);
@@ -1163,6 +1178,14 @@ private:
         _offShoreMs = 0;
         _warned = false;
         _spent = false;
+        _launching = false;
+    }
+
+    void SetManned(bool manned)
+    {
+        CreatureTemplate const* info = me->GetCreatureTemplate();
+        me->SetFaction(manned ? info->faction : uint32(FACTION_CATAPULT_UNMANNED));
+        me->SetUInt32Value(UNIT_FIELD_FLAGS, manned ? info->unit_flags : 0);
     }
 
     void Spend(uint32 despawnMs)
@@ -1212,6 +1235,7 @@ private:
     uint32 _offShoreMs = 0;
     bool _warned = false;
     bool _spent = false;
+    bool _launching = false;
 };
 
 // 69434 Ride Forsaken Catapult: a player only gets into a catapult nobody sits in, the Machinist

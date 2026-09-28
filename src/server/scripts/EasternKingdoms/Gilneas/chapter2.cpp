@@ -19,6 +19,7 @@
 #include "ScriptMgr.h"
 #include "Containers.h"
 #include "CreatureTextMgr.h"
+#include "GameObjectAI.h"
 #include "Map.h"
 #include "MotionMaster.h"
 #include "MoveSpline.h"
@@ -33,6 +34,7 @@
 #include "Spell.h"
 #include "SpellScript.h"
 #include "TaskScheduler.h"
+#include "Transport.h"
 #include "Vehicle.h"
 #include "WaypointManager.h"
 #include <array>
@@ -1577,6 +1579,23 @@ private:
     bool _vanishing = false;
 };
 
+/*######
+## Orc Gunship 204423 - parked off the Duskmist Shore
+######*/
+
+// The gunship rides at anchor for the whole chapter. Its path ends on a stop node with no
+// departure, so asking it to stop keeps it there once it has drawn up.
+struct go_gilneas_orc_gunship : public GameObjectAI
+{
+    go_gilneas_orc_gunship(GameObject* go) : GameObjectAI(go) { }
+
+    void InitializeAI() override
+    {
+        if (Transport* transport = go->ToTransport())
+            transport->EnableMovement(false);
+    }
+};
+
 void AddSC_gilneas_c2()
 {
     RegisterCreatureAI(npc_duskhaven_villager_runner);
@@ -1596,4 +1615,5 @@ void AddSC_gilneas_c2()
     RegisterCreatureAI(npc_forsaken_captain);
     RegisterCreatureAI(npc_dark_ranger_thyala);
     RegisterCreatureAI(npc_attack_mastiff);
+    RegisterGameObjectAI(go_gilneas_orc_gunship);
 }

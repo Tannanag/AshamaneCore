@@ -451,6 +451,7 @@ enum DuskhavenSquare
     SPELL_LIAM_SHOOT                = 6660,
 
     EVENT_LIAM_SCAN                 = 1,
+    EVENT_LIAM_READY_GUN,
     EVENT_LIAM_SHOOT,
     EVENT_LIAM_CHARGE,
     EVENT_LIAM_NEXT_TARGET
@@ -461,6 +462,10 @@ enum DuskhavenSquare
 // 2.4 s after that. 8-20 s into a fight he picks the next one the same way; with nobody left
 // in reach he goes back to his post. His react state is passive so that an invader on his
 // threat list never pulls him off the one he chose.
+// 1.2 s after the bottle he lets go of the fight he is in and holds his gun for the shot: while
+// SMSG_ATTACK_START stands the client keeps him in melee posture and draws only hand slots 0
+// and 1, and with his dagger sheathed as the drawn weapon (SheathState 1) the gun in slot 2 is
+// not drawn for the shot either. He takes the dagger back when he runs in.
 float const LiamReach               = 25.0f;
 float const LiamBottleRange         = 50.0f;
 float const LiamShootMinRange       = 5.0f;
@@ -477,6 +482,9 @@ struct npc_duskhaven_prince_liam : public ScriptedAI
     {
         _events.Reset();
         _next.Clear();
+        // Unit::AttackStop clears it, and evading goes through AttackStop.
+        me->SetNoCallAssistance(true);
+        me->SetSheath(SHEATH_STATE_MELEE);
         me->SetReactState(REACT_PASSIVE);
         _events.ScheduleEvent(EVENT_LIAM_SCAN, Seconds(1));
     }
@@ -499,6 +507,17 @@ struct npc_duskhaven_prince_liam : public ScriptedAI
                     }
                     _events.Repeat(Seconds(1));
                     break;
+                case EVENT_LIAM_READY_GUN:
+                    if (GetNext())
+                    {
+                        if (me->AttackStop())
+                            me->SetNoCallAssistance(true);
+                        me->SetSheath(SHEATH_STATE_RANGED);
+                        _events.ScheduleEvent(EVENT_LIAM_SHOOT, Milliseconds(1300));
+                    }
+                    else
+                        _next.Clear();
+                    break;
                 case EVENT_LIAM_SHOOT:
                     if (Creature* invader = GetNext())
                     {
@@ -508,9 +527,13 @@ struct npc_duskhaven_prince_liam : public ScriptedAI
                         _events.ScheduleEvent(EVENT_LIAM_CHARGE, Milliseconds(2400));
                     }
                     else
+                    {
                         _next.Clear();
+                        me->SetSheath(SHEATH_STATE_MELEE);
+                    }
                     break;
                 case EVENT_LIAM_CHARGE:
+                    me->SetSheath(SHEATH_STATE_MELEE);
                     if (Creature* invader = GetNext())
                     {
                         AttackStart(invader);
@@ -542,7 +565,7 @@ private:
         _next = invader->GetGUID();
         if (me->IsWithinDistInMap(invader, LiamBottleRange))
             me->CastSpell(invader, SPELL_LIAM_THROW_BOTTLE, false);
-        _events.ScheduleEvent(EVENT_LIAM_SHOOT, Milliseconds(2500));
+        _events.ScheduleEvent(EVENT_LIAM_READY_GUN, Milliseconds(1200));
     }
 
     Creature* GetNext() const

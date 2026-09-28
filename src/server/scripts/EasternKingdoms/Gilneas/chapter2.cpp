@@ -23,6 +23,7 @@
 #include "Map.h"
 #include "MotionMaster.h"
 #include "MoveSpline.h"
+#include "MoveSplineInit.h"
 #include "ObjectAccessor.h"
 #include "PassiveAI.h"
 #include "Player.h"
@@ -1055,6 +1056,16 @@ float const ShipDeckTriggerMatch        = 1.0f;
 float const LaunchDefaultSpeedXY        = 59.0f;
 float const LaunchDefaultSpeedZ         = 11.0f;
 
+// Where each seat really is on the catapult model: the driver and the Machinist behind the arm,
+// the launch seat in its bucket. The seat table alone puts all three inside the base, and the
+// client places the rider, and the seat camera, wherever the server says.
+std::array<Position, 3> const CatapultSeatOffsets =
+{ {
+    { -1.5874949f, -1.5185733f, 2.1183f },
+    { -1.1975887f, -0.0002432f, 5.928562f },
+    { -1.5874949f, -1.5185733f, 2.1183f }
+} };
+
 static bool IsNearShipDeck(Position const& pos, float radius)
 {
     for (Position const& deck : ForsakenShipDecks)
@@ -1086,6 +1097,9 @@ struct npc_forsaken_catapult : public NullCreatureAI
 
     void PassengerBoarded(Unit* passenger, int8 seatId, bool apply) override
     {
+        if (apply && seatId >= 0 && size_t(seatId) < CatapultSeatOffsets.size())
+            Reseat(passenger, CatapultSeatOffsets[seatId]);
+
         if (passenger->GetTypeId() != TYPEID_PLAYER)
         {
             // The Machinist is seated with the players' 60 s ride spell; he stays until he dies.
@@ -1185,6 +1199,20 @@ private:
         _warned = false;
         _spent = false;
         _launching = false;
+    }
+
+    // The join event has already launched the enter spline to the seat table's offset; this one
+    // replaces it, and the stored offset is what the server relocates the passenger by.
+    static void Reseat(Unit* passenger, Position const& offset)
+    {
+        passenger->m_movementInfo.transport.pos.Relocate(offset.GetPositionX(), offset.GetPositionY(), offset.GetPositionZ(), 0.0f);
+
+        Movement::MoveSplineInit init(passenger);
+        init.DisableTransportPathTransformations();
+        init.MoveTo(offset.GetPositionX(), offset.GetPositionY(), offset.GetPositionZ(), false, true);
+        init.SetFacing(0.0f);
+        init.SetTransportEnter();
+        init.Launch();
     }
 
     void SetManned(bool manned)

@@ -749,6 +749,157 @@ private:
     bool _arrived = false;
 };
 
+/*######
+## Quest 14368 - Save the Children!
+######*/
+
+// The player clicks a child and says the line the spell names; the child stops, answers
+// 2.4-3.3 s later, runs for the Allens' storm cellar 2.2-3.6 s after that and is gone when it
+// gets there, back on its spot a second later. James counts at the click, his sisters when
+// they answer. Cynthia cries until she is found.
+enum SaveTheChildren
+{
+    NPC_CYNTHIA                     = 36287,
+    NPC_ASHLEY                      = 36288,
+    NPC_JAMES                       = 36289,
+
+    SPELL_SAVE_JAMES                = 68596,
+    SPELL_SAVE_CYNTHIA              = 68597,
+    SPELL_SAVE_ASHLEY               = 68598,
+
+    SAY_CHILD_RESCUED               = 1
+};
+
+struct FrightenedChild
+{
+    uint32 Entry;
+    uint32 SaveSpell;
+    bool CreditOnClick;
+    bool Cries;
+    std::vector<Position> Route;
+};
+
+std::array<FrightenedChild, 3> const FrightenedChildren =
+{ {
+    { NPC_JAMES,   SPELL_SAVE_JAMES,   true,  false, { { -1912.78f, 2558.72f, 1.39f } } },
+    { NPC_ASHLEY,  SPELL_SAVE_ASHLEY,  false, false, { { -1923.28f, 2552.31f, 12.73f }, { -1920.02f, 2558.05f, 7.06f } } },
+    { NPC_CYNTHIA, SPELL_SAVE_CYNTHIA, false, true,  { { -1970.01f, 2516.75f, 1.46f }, { -1947.47f, 2515.52f, 2.23f }, { -1926.54f, 2519.31f, 2.13f } } }
+} };
+
+Milliseconds const ChildAnswerMin   = Milliseconds(2400);
+Milliseconds const ChildAnswerMax   = Milliseconds(3300);
+Milliseconds const ChildRunMin      = Milliseconds(2200);
+Milliseconds const ChildRunMax      = Milliseconds(3600);
+Milliseconds const ChildCryInterval = Milliseconds(1200);
+
+struct npc_gilneas_frightened_child : public ScriptedAI
+{
+    npc_gilneas_frightened_child(Creature* creature) : ScriptedAI(creature)
+    {
+        for (FrightenedChild const& child : FrightenedChildren)
+            if (child.Entry == me->GetEntry())
+                _child = &child;
+    }
+
+    void Reset() override
+    {
+        _scheduler.CancelAll();
+        _rescuers.clear();
+        _rescued = false;
+        _running = false;
+
+        if (_child && _child->Cries)
+            _scheduler.Schedule(ChildCryInterval, [this](TaskContext context)
+            {
+                me->HandleEmoteCommand(EMOTE_ONESHOT_CRY);
+                context.Repeat();
+            });
+    }
+
+    void SpellHit(Unit* caster, SpellInfo const* spell) override
+    {
+        if (!_child || spell->Id != _child->SaveSpell)
+            return;
+
+        Player* player = caster->ToPlayer();
+        if (!player)
+            return;
+
+        if (_child->CreditOnClick)
+            player->KilledMonsterCredit(_child->Entry);
+        else
+            _rescuers.insert(player->GetGUID());
+
+        if (_rescued)
+            return;
+
+        _rescued = true;
+        _scheduler.CancelAll();
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+        me->GetMotionMaster()->Clear();
+        me->GetMotionMaster()->MoveIdle();
+        me->StopMoving();
+
+        ObjectGuid playerGuid = player->GetGUID();
+        _scheduler.Schedule(ChildAnswerMin, ChildAnswerMax, [this, playerGuid](TaskContext /*context*/)
+        {
+            Talk(SAY_CHILD_RESCUED, ObjectAccessor::GetPlayer(*me, playerGuid));
+            for (ObjectGuid const& rescuer : _rescuers)
+                if (Player* credited = ObjectAccessor::GetPlayer(*me, rescuer))
+                    credited->KilledMonsterCredit(_child->Entry);
+            _rescuers.clear();
+
+            _scheduler.Schedule(ChildRunMin, ChildRunMax, [this](TaskContext /*context*/)
+            {
+                // MoveSmoothPath overwrites the first point with the current position.
+                std::vector<Position> route;
+                route.reserve(_child->Route.size() + 1);
+                route.push_back(me->GetPosition());
+                route.insert(route.end(), _child->Route.begin(), _child->Route.end());
+                me->GetMotionMaster()->MoveSmoothPath(POINT_CELLAR, route.data(), route.size(), false, false);
+                _running = true;
+            });
+        });
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+
+        if (!_running || !me->movespline->Finalized())
+            return;
+
+        _running = false;
+        me->DespawnOrUnsummon(0, Seconds(1));
+    }
+
+private:
+    static constexpr uint32 POINT_CELLAR = 1;
+
+    FrightenedChild const* _child = nullptr;
+    TaskScheduler _scheduler;
+    GuidSet _rescuers;
+    bool _rescued = false;
+    bool _running = false;
+};
+
+// 68596 / 68597 / 68598: the player says the broadcast text in the script effect.
+class spell_gilneas_save_the_children : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_save_the_children);
+
+    void HandleSay(SpellEffIndex /*effIndex*/)
+    {
+        if (Player* player = GetHitUnit()->ToPlayer())
+            player->Say(uint32(GetEffectValue()), player);
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_gilneas_save_the_children::HandleSay, EFFECT_ALL, SPELL_EFFECT_SCRIPT_EFFECT);
+    }
+};
+
 void AddSC_gilneas_c2()
 {
     RegisterCreatureAI(npc_duskhaven_villager_runner);
@@ -758,4 +909,6 @@ void AddSC_gilneas_c2()
     RegisterSpellScript(spell_gilneas_toss_keg);
     RegisterCreatureAI(npc_duskhaven_prince_liam);
     RegisterCreatureAI(npc_forsaken_invader_runner);
+    RegisterCreatureAI(npc_gilneas_frightened_child);
+    RegisterSpellScript(spell_gilneas_save_the_children);
 }

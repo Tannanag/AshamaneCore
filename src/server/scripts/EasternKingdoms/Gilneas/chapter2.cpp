@@ -1269,6 +1269,63 @@ class spell_gilneas_catapult_launch : public SpellScript
     }
 };
 
+/*######
+## Quest 14382 - Two By Sea: Captain Anson 36397, Captain Morris 36399
+######*/
+
+// Each captain stands below decks on his ship. A slain captain lies 12 s and a new one stands
+// on his spot 3 s later, so the next player is not kept waiting. Anson also turns Rusty Rapier
+// on whoever he fights.
+enum TwoBySea
+{
+    NPC_CAPTAIN_ANSON               = 36397,
+    SPELL_RUSTY_RAPIER              = 75363,
+};
+
+uint32 const CaptainCorpseMs            = 12000;
+Seconds const CaptainRespawn            = Seconds(3);
+uint32 const RustyRapierFirstMinMs      = 4000;
+uint32 const RustyRapierFirstMaxMs      = 7000;
+uint32 const RustyRapierMinMs           = 30000;
+uint32 const RustyRapierMaxMs           = 35000;
+
+struct npc_forsaken_captain : public ScriptedAI
+{
+    npc_forsaken_captain(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        _rapierTimer = urand(RustyRapierFirstMinMs, RustyRapierFirstMaxMs);
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        me->DespawnOrUnsummon(CaptainCorpseMs, CaptainRespawn);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        if (me->GetEntry() == NPC_CAPTAIN_ANSON)
+        {
+            if (_rapierTimer <= diff)
+            {
+                DoCastVictim(SPELL_RUSTY_RAPIER);
+                _rapierTimer = urand(RustyRapierMinMs, RustyRapierMaxMs);
+            }
+            else
+                _rapierTimer -= diff;
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    uint32 _rapierTimer = 0;
+};
+
 void AddSC_gilneas_c2()
 {
     RegisterCreatureAI(npc_duskhaven_villager_runner);
@@ -1285,4 +1342,5 @@ void AddSC_gilneas_c2()
     RegisterSpellScript(spell_gilneas_ride_forsaken_catapult);
     RegisterSpellScript(spell_gilneas_fiery_boulder);
     RegisterSpellScript(spell_gilneas_catapult_launch);
+    RegisterCreatureAI(npc_forsaken_captain);
 }

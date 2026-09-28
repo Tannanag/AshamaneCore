@@ -1116,22 +1116,28 @@ struct npc_forsaken_catapult : public NullCreatureAI
         me->RemoveFlag64(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
     }
 
-    void StartLaunch(Player* player, Position const& dest, float speedXY, float speedZ)
+    // The rider is put on the arm's release point and knocked towards the aim point at the
+    // aimed speed and pitch, so the client flies the arc it showed while aiming.
+    void StartLaunch(Player* player, Position const& release, Position const& dest, float speedXY, float speedZ)
     {
         _launching = true;
         Spend(CatapultLaunchDespawnMs);
         player->ChangeSeat(SEAT_CATAPULT_LAUNCH);
 
         ObjectGuid playerGuid = player->GetGUID();
-        _scheduler.Schedule(CatapultThrowDelay, [this, playerGuid, dest, speedXY, speedZ](TaskContext /*context*/)
+        _scheduler.Schedule(CatapultThrowDelay, [this, playerGuid, release, dest, speedXY, speedZ](TaskContext /*context*/)
         {
             Player* player = ObjectAccessor::GetPlayer(*me, playerGuid);
             if (!player || player->GetVehicleBase() != me)
                 return;
 
             DoCastSelf(SPELL_CATAPULT_LAUNCH_SAFE_FALL, true);
+            float angle = release.GetAngle(&dest);
             player->ExitVehicle();
-            player->GetMotionMaster()->MoveJump(dest, speedXY, speedZ);
+            player->NearTeleportTo(release.GetPositionX(), release.GetPositionY(), release.GetPositionZ(), angle);
+            // The server still holds the pre-teleport position; an origin one yard behind it along
+            // the aim gives the knockback the aimed direction regardless.
+            player->KnockbackFrom(player->GetPositionX() - std::cos(angle), player->GetPositionY() - std::sin(angle), speedXY, speedZ);
         });
     }
 
@@ -1318,7 +1324,8 @@ class spell_gilneas_catapult_launch : public SpellScript
 
         float speedXY = targets.HasTraj() ? targets.GetSpeedXY() : LaunchDefaultSpeedXY;
         float speedZ = targets.HasTraj() ? targets.GetSpeedZ() : LaunchDefaultSpeedZ;
-        ai->StartLaunch(player, *targets.GetDstPos(), speedXY, speedZ);
+        Position release = targets.HasSrc() ? Position(*targets.GetSrcPos()) : player->GetPosition();
+        ai->StartLaunch(player, release, *targets.GetDstPos(), speedXY, speedZ);
     }
 
     void Register() override

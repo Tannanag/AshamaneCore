@@ -815,10 +815,12 @@ private:
 ## Quest 14368 - Save the Children!
 ######*/
 
-// The player clicks a child and says the line the spell names; the child stops, answers
-// 2.4-3.3 s later, runs for the Allens' storm cellar 2.2-3.6 s after that and is gone when it
-// gets there, back on its spot a second later. James counts at the click, his sisters when
-// they answer. Cynthia cries until she is found.
+// The player clicks a child and says the line the spell names. The child hands over to a
+// copy of itself on the same spot, and the copy answers 2.4-3.3 s later, runs for the Allens'
+// storm cellar 2.2-3.6 s after that and is gone when it gets there; the child is back on its
+// spot a moment later. The one that runs is never shown again: a spawn re-created half a
+// second after vanishing at the cellar slid back to its spot on the client.
+// James counts at the click, his sisters when they answer. Cynthia cries until she is found.
 enum SaveTheChildren
 {
     NPC_CYNTHIA                     = 36287,
@@ -829,7 +831,9 @@ enum SaveTheChildren
     SPELL_SAVE_CYNTHIA              = 68597,
     SPELL_SAVE_ASHLEY               = 68598,
 
-    SAY_CHILD_RESCUED               = 1
+    SAY_CHILD_RESCUED               = 1,
+
+    GUID_CHILD_RESCUER              = 1
 };
 
 struct FrightenedChild
@@ -841,22 +845,25 @@ struct FrightenedChild
     std::vector<Position> Route;
 };
 
+// James goes round the south-east corner of the house, not through it.
 std::array<FrightenedChild, 3> const FrightenedChildren =
 { {
-    { NPC_JAMES,   SPELL_SAVE_JAMES,   true,  false, { { -1912.78f, 2558.72f, 1.39f } } },
+    { NPC_JAMES,   SPELL_SAVE_JAMES,   true,  false, { { -1917.50f, 2546.50f, 1.40f }, { -1912.78f, 2558.72f, 1.39f } } },
     { NPC_ASHLEY,  SPELL_SAVE_ASHLEY,  false, false, { { -1923.28f, 2552.31f, 12.73f }, { -1920.02f, 2558.05f, 7.06f } } },
     { NPC_CYNTHIA, SPELL_SAVE_CYNTHIA, false, true,  { { -1970.01f, 2516.75f, 1.46f }, { -1947.47f, 2515.52f, 2.23f }, { -1926.54f, 2519.31f, 2.13f } } }
 } };
 
-Milliseconds const ChildAnswerMin   = Milliseconds(2400);
-Milliseconds const ChildAnswerMax   = Milliseconds(3300);
-Milliseconds const ChildRunMin      = Milliseconds(2200);
-Milliseconds const ChildRunMax      = Milliseconds(3600);
-Milliseconds const ChildCryInterval = Milliseconds(1200);
+Milliseconds const ChildAnswerMin       = Milliseconds(2400);
+Milliseconds const ChildAnswerMax       = Milliseconds(3300);
+Milliseconds const ChildRunMin          = Milliseconds(2200);
+Milliseconds const ChildRunMax          = Milliseconds(3600);
+Milliseconds const ChildCryInterval     = Milliseconds(1200);
+uint32 const ChildRunnerLifetimeMs      = 30 * IN_MILLISECONDS;
+Seconds const ChildRespawnFallback      = Seconds(30);
 
 struct npc_gilneas_frightened_child : public ScriptedAI
 {
-    npc_gilneas_frightened_child(Creature* creature) : ScriptedAI(creature)
+    npc_gilneas_frightened_child(Creature* creature) : ScriptedAI(creature), _runner(creature->IsSummon())
     {
         for (FrightenedChild const& child : FrightenedChildren)
             if (child.Entry == me->GetEntry())
@@ -865,10 +872,11 @@ struct npc_gilneas_frightened_child : public ScriptedAI
 
     void Reset() override
     {
+        if (_runner)
+            return;
+
         _scheduler.CancelAll();
-        _rescuers.clear();
-        _rescued = false;
-        _running = false;
+        _runnerGuid.Clear();
 
         if (_child && _child->Cries)
             _scheduler.Schedule(ChildCryInterval, [this](TaskContext context)
@@ -878,9 +886,10 @@ struct npc_gilneas_frightened_child : public ScriptedAI
             });
     }
 
+    // The child on its spot: hand over to a runner and wait for it to reach the cellar.
     void SpellHit(Unit* caster, SpellInfo const* spell) override
     {
-        if (!_child || spell->Id != _child->SaveSpell)
+        if (_runner || !_child || spell->Id != _child->SaveSpell)
             return;
 
         Player* player = caster->ToPlayer();
@@ -889,27 +898,37 @@ struct npc_gilneas_frightened_child : public ScriptedAI
 
         if (_child->CreditOnClick)
             player->KilledMonsterCredit(_child->Entry);
-        else
-            _rescuers.insert(player->GetGUID());
 
-        if (_rescued)
+        if (Creature* runner = ObjectAccessor::GetCreature(*me, _runnerGuid))
+        {
+            runner->AI()->SetGUID(player->GetGUID(), GUID_CHILD_RESCUER);
+            return;
+        }
+
+        Creature* runner = me->SummonCreature(me->GetEntry(), me->GetPosition(), TEMPSUMMON_TIMED_DESPAWN, ChildRunnerLifetimeMs);
+        if (!runner)
             return;
 
-        _rescued = true;
-        _scheduler.CancelAll();
-        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
-        me->GetMotionMaster()->Clear();
-        me->GetMotionMaster()->MoveIdle();
-        me->StopMoving();
+        _runnerGuid = runner->GetGUID();
+        runner->AI()->SetGUID(player->GetGUID(), GUID_CHILD_RESCUER);
+        me->DespawnOrUnsummon(0, ChildRespawnFallback);
+    }
 
-        ObjectGuid playerGuid = player->GetGUID();
-        _scheduler.Schedule(ChildAnswerMin, ChildAnswerMax, [this, playerGuid](TaskContext /*context*/)
+    // The runner.
+    void IsSummonedBy(Unit* /*summoner*/) override
+    {
+        if (!_runner || !_child)
+            return;
+
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+
+        _scheduler.Schedule(ChildAnswerMin, ChildAnswerMax, [this](TaskContext /*context*/)
         {
-            Talk(SAY_CHILD_RESCUED, ObjectAccessor::GetPlayer(*me, playerGuid));
-            for (ObjectGuid const& rescuer : _rescuers)
-                if (Player* credited = ObjectAccessor::GetPlayer(*me, rescuer))
-                    credited->KilledMonsterCredit(_child->Entry);
-            _rescuers.clear();
+            Talk(SAY_CHILD_RESCUED, _rescuers.empty() ? nullptr : ObjectAccessor::GetPlayer(*me, _rescuers.front()));
+            if (!_child->CreditOnClick)
+                for (ObjectGuid const& rescuer : _rescuers)
+                    if (Player* credited = ObjectAccessor::GetPlayer(*me, rescuer))
+                        credited->KilledMonsterCredit(_child->Entry);
 
             _scheduler.Schedule(ChildRunMin, ChildRunMax, [this](TaskContext /*context*/)
             {
@@ -924,6 +943,12 @@ struct npc_gilneas_frightened_child : public ScriptedAI
         });
     }
 
+    void SetGUID(ObjectGuid guid, int32 id) override
+    {
+        if (id == GUID_CHILD_RESCUER && std::find(_rescuers.begin(), _rescuers.end(), guid) == _rescuers.end())
+            _rescuers.push_back(guid);
+    }
+
     void UpdateAI(uint32 diff) override
     {
         _scheduler.Update(diff);
@@ -932,16 +957,20 @@ struct npc_gilneas_frightened_child : public ScriptedAI
             return;
 
         _running = false;
-        me->DespawnOrUnsummon(0, Seconds(1));
+        if (Creature* spot = ObjectAccessor::GetCreature(*me, me->ToTempSummon()->GetSummonerGUID()))
+            if (!spot->IsAlive())
+                spot->SetRespawnTime(1);
+        me->DespawnOrUnsummon();
     }
 
 private:
     static constexpr uint32 POINT_CELLAR = 1;
 
     FrightenedChild const* _child = nullptr;
+    bool const _runner;
     TaskScheduler _scheduler;
-    GuidSet _rescuers;
-    bool _rescued = false;
+    ObjectGuid _runnerGuid;
+    std::vector<ObjectGuid> _rescuers;
     bool _running = false;
 };
 

@@ -1153,6 +1153,10 @@ struct npc_forsaken_catapult : public NullCreatureAI
 private:
     void Init()
     {
+        // The client offers the ride on a unit it cannot otherwise interact with only when the
+        // unit names its click spell here; the core never fills the field.
+        me->SetUInt32Value(UNIT_FIELD_INTERACT_SPELLID, SPELL_RIDE_FORSAKEN_CATAPULT);
+
         _scheduler.CancelAll();
         _boulderTimer = urand(0, BoulderIntervalMinMs);
         _shoreTimer = ShoreCheckMs;

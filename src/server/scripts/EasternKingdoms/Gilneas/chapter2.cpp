@@ -1596,6 +1596,273 @@ struct go_gilneas_orc_gunship : public GameObjectAI
     }
 };
 
+/*######
+## Drowning Watchman 36440 - Gasping for Breath 14395 in phase 183
+######*/
+
+// A Drowning Watchman sinks in the flooded shore with Drowning on him and a sparkle over him.
+// Rescue Drowning Watchman (the click) makes the player a one-seat vehicle and he climbs on
+// half a second later; his sparkle goes. The first Duskmist Shore areatrigger the player
+// enters with him on their back sets him down: Save Drowning Militia Effect casts the dummy
+// on him (the credit, and he gets off) and the exit dummy, which ends the vehicle aura. Half
+// a second after landing he stops drowning and can no longer be targeted, 3 s after it he
+// thanks the player, at 9 s he vanishes and 30 s later he is back on his spot. One who comes
+// off the player's back any other way vanishes at once and is back 30 s later.
+enum GaspingForBreath
+{
+    NPC_DROWNING_WATCHMAN           = 36440,
+    NPC_DROWNING_WATCHMAN_CREDIT    = 36450,
+
+    GO_DROWNING_SPARKLES            = 197333,
+
+    SPELL_DROWNING                  = 68730,
+    SPELL_RESCUE_DROWNING_WATCHMAN  = 68735,
+    SPELL_SAVE_DROWNING_MILITIA     = 68737,
+    SPELL_DROWNING_MILITIA_DUMMY    = 68739,
+    SPELL_DROWNING_VEHICLE_EXIT     = 68741,
+
+    SEAT_RESCUED_WATCHMAN           = 0,
+
+    SAY_WATCHMAN_RESCUED            = 0,
+
+    DATA_WATCHMAN_LANDED            = 1
+};
+
+Milliseconds const WatchmanBoardDelay   = Milliseconds(500);
+uint32 const WatchmanBoardTimeoutMs     = 3000;
+Milliseconds const WatchmanRecoverDelay = Milliseconds(500);
+Milliseconds const WatchmanThanksDelay  = Milliseconds(3000);
+Milliseconds const WatchmanLandedDespawn = Milliseconds(9000);
+Seconds const WatchmanRespawn           = Seconds(30);
+
+static Creature* GetRescuedWatchman(Unit* carrier)
+{
+    Vehicle* back = carrier->GetVehicleKit();
+    if (!back)
+        return nullptr;
+
+    Unit* passenger = back->GetPassenger(SEAT_RESCUED_WATCHMAN);
+    if (!passenger || passenger->GetEntry() != NPC_DROWNING_WATCHMAN)
+        return nullptr;
+
+    return passenger->ToCreature();
+}
+
+struct npc_gilneas_drowning_watchman : public ScriptedAI
+{
+    npc_gilneas_drowning_watchman(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        _scheduler.CancelAll();
+        _rescuer.Clear();
+        _state = STATE_DROWNING;
+        _boardTimer = 0;
+    }
+
+    void SpellHit(Unit* caster, SpellInfo const* spell) override
+    {
+        if (spell->Id != SPELL_RESCUE_DROWNING_WATCHMAN)
+            return;
+
+        Player* player = caster->ToPlayer();
+        if (!player)
+            return;
+
+        // Somebody else got to him first: don't leave this one a vehicle for three minutes.
+        if (_state != STATE_DROWNING)
+        {
+            player->RemoveAurasDueToSpell(SPELL_RESCUE_DROWNING_WATCHMAN);
+            return;
+        }
+
+        _state = STATE_BOARDING;
+        _rescuer = player->GetGUID();
+        _boardTimer = WatchmanBoardTimeoutMs;
+        me->RemoveFlag64(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+        RemoveSparkles();
+
+        _scheduler.Schedule(WatchmanBoardDelay, [this](TaskContext /*context*/)
+        {
+            Player* player = ObjectAccessor::GetPlayer(*me, _rescuer);
+            if (!player || !player->GetVehicleKit() || !player->HasAura(SPELL_RESCUE_DROWNING_WATCHMAN))
+            {
+                Abandon();
+                return;
+            }
+
+            me->CastCustomSpell(VEHICLE_SPELL_RIDE_HARDCODED, SPELLVALUE_BASE_POINT0, SEAT_RESCUED_WATCHMAN + 1, player, TRIGGERED_FULL_MASK);
+        });
+    }
+
+    // Set by the dummy just before he gets off the player's back.
+    void SetGUID(ObjectGuid guid, int32 id) override
+    {
+        if (id != DATA_WATCHMAN_LANDED || _state != STATE_CARRIED)
+            return;
+
+        _state = STATE_LANDED;
+        _scheduler.CancelAll();
+        _scheduler.Schedule(WatchmanRecoverDelay, [this](TaskContext /*context*/)
+        {
+            me->RemoveAurasDueToSpell(SPELL_DROWNING);
+            me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+        });
+        _scheduler.Schedule(WatchmanThanksDelay, [this, guid](TaskContext /*context*/)
+        {
+            Talk(SAY_WATCHMAN_RESCUED, ObjectAccessor::GetPlayer(*me, guid));
+        });
+        me->DespawnOrUnsummon(WatchmanLandedDespawn, WatchmanRespawn);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+
+        switch (_state)
+        {
+            case STATE_DROWNING:
+                if (_sparkles.IsEmpty())
+                    if (GameObject* sparkles = me->SummonGameObject(GO_DROWNING_SPARKLES, me->GetPosition(), QuaternionData::fromEulerAnglesZYX(0.0f, 0.0f, 0.0f), 0))
+                        _sparkles = sparkles->GetGUID();
+                break;
+            case STATE_BOARDING:
+                // Boarding is a join event a tick after the cast.
+                if (me->GetVehicle())
+                {
+                    _state = STATE_CARRIED;
+                    if (Player* player = ObjectAccessor::GetPlayer(*me, _rescuer))
+                        player->UpdateForQuestWorldObjects();
+                }
+                else if (_boardTimer <= diff)
+                    Abandon();
+                else
+                    _boardTimer -= diff;
+                break;
+            case STATE_CARRIED:
+                if (!me->GetVehicle())
+                    Abandon();
+                break;
+            default:
+                break;
+        }
+    }
+
+private:
+    enum WatchmanState
+    {
+        STATE_DROWNING,
+        STATE_BOARDING,
+        STATE_CARRIED,
+        STATE_LANDED,
+        STATE_GONE
+    };
+
+    void RemoveSparkles()
+    {
+        if (GameObject* sparkles = ObjectAccessor::GetGameObject(*me, _sparkles))
+            sparkles->Delete();
+        _sparkles.Clear();
+    }
+
+    void Abandon()
+    {
+        _state = STATE_GONE;
+        _scheduler.CancelAll();
+        if (me->GetVehicle())
+            me->ExitVehicle();
+        if (Player* player = ObjectAccessor::GetPlayer(*me, _rescuer))
+        {
+            player->RemoveAurasDueToSpell(SPELL_RESCUE_DROWNING_WATCHMAN);
+            player->UpdateForQuestWorldObjects();
+        }
+        me->DespawnOrUnsummon(0, WatchmanRespawn);
+    }
+
+    TaskScheduler _scheduler;
+    ObjectGuid _rescuer;
+    ObjectGuid _sparkles;
+    WatchmanState _state = STATE_DROWNING;
+    uint32 _boardTimer = 0;
+};
+
+// Duskmist Shore, 5542-5550 and 5574-5577: the carrier has reached dry land.
+class at_gilneas_duskmist_shore_rescue : public AreaTriggerScript
+{
+public:
+    at_gilneas_duskmist_shore_rescue() : AreaTriggerScript("at_gilneas_duskmist_shore_rescue") { }
+
+    bool OnTrigger(Player* player, AreaTriggerEntry const* /*trigger*/, bool entered) override
+    {
+        if (entered && player->HasAura(SPELL_RESCUE_DROWNING_WATCHMAN) && GetRescuedWatchman(player))
+            player->CastSpell(player, SPELL_SAVE_DROWNING_MILITIA, true);
+        return false;
+    }
+};
+
+// 68737: the dummy on the watchman on the carrier's back, then the exit dummy.
+class spell_gilneas_save_drowning_militia : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_save_drowning_militia);
+
+    void HandleScript(SpellEffIndex /*effIndex*/)
+    {
+        Unit* carrier = GetHitUnit();
+        if (Creature* watchman = GetRescuedWatchman(carrier))
+        {
+            carrier->CastSpell(watchman, SPELL_DROWNING_MILITIA_DUMMY, true);
+            carrier->CastSpell(watchman, SPELL_DROWNING_VEHICLE_EXIT, true);
+        }
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_gilneas_save_drowning_militia::HandleScript, EFFECT_0, SPELL_EFFECT_SCRIPT_EFFECT);
+    }
+};
+
+// 68739: the rescue credit, and the watchman gets off.
+class spell_gilneas_drowning_militia_dummy : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_drowning_militia_dummy);
+
+    void HandleDummy(SpellEffIndex /*effIndex*/)
+    {
+        Player* player = GetCaster()->ToPlayer();
+        Creature* watchman = GetHitCreature();
+        if (!player || !watchman || watchman->GetVehicleBase() != player)
+            return;
+
+        player->KilledMonsterCredit(NPC_DROWNING_WATCHMAN_CREDIT);
+        watchman->AI()->SetGUID(player->GetGUID(), DATA_WATCHMAN_LANDED);
+        watchman->ExitVehicle();
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_gilneas_drowning_militia_dummy::HandleDummy, EFFECT_0, SPELL_EFFECT_DUMMY);
+    }
+};
+
+// 68741: the script effect names the vehicle aura to end.
+class spell_gilneas_drowning_vehicle_exit : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_drowning_vehicle_exit);
+
+    void HandleScript(SpellEffIndex /*effIndex*/)
+    {
+        Unit* carrier = GetHitUnit();
+        carrier->RemoveAurasDueToSpell(uint32(GetEffectValue()));
+        if (Player* player = carrier->ToPlayer())
+            player->UpdateForQuestWorldObjects();
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_gilneas_drowning_vehicle_exit::HandleScript, EFFECT_0, SPELL_EFFECT_SCRIPT_EFFECT);
+    }
+};
+
 void AddSC_gilneas_c2()
 {
     RegisterCreatureAI(npc_duskhaven_villager_runner);
@@ -1616,4 +1883,9 @@ void AddSC_gilneas_c2()
     RegisterCreatureAI(npc_dark_ranger_thyala);
     RegisterCreatureAI(npc_attack_mastiff);
     RegisterGameObjectAI(go_gilneas_orc_gunship);
+    RegisterCreatureAI(npc_gilneas_drowning_watchman);
+    new at_gilneas_duskmist_shore_rescue();
+    RegisterSpellScript(spell_gilneas_save_drowning_militia);
+    RegisterSpellScript(spell_gilneas_drowning_militia_dummy);
+    RegisterSpellScript(spell_gilneas_drowning_vehicle_exit);
 }

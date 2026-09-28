@@ -750,6 +750,63 @@ private:
 };
 
 /*######
+## Forsaken Footsoldier 36236 - the shore in phase 182
+######*/
+
+// A footsoldier stands with its sword ready and goes for players who come near. The ones
+// landed beside a watchman's post on the shore go for him 0.3-6 s after they appear, and the
+// two keep at it until a player ends it: neither can kill the other. Back from a fight, a
+// footsoldier takes the watchman on again. The watchman answers in the same moment.
+uint32 const FootsoldierFirstScanMinMs  = 300;
+uint32 const FootsoldierFirstScanMaxMs  = 6000;
+uint32 const FootsoldierScanMs          = 2000;
+float const FootsoldierWatchmanReach    = 20.0f;
+
+struct npc_forsaken_footsoldier : public ScriptedAI
+{
+    npc_forsaken_footsoldier(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        _timer = urand(FootsoldierFirstScanMinMs, FootsoldierFirstScanMaxMs);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (UpdateVictim())
+        {
+            DoMeleeAttackIfReady();
+            return;
+        }
+
+        if (me->IsInEvadeMode())
+            return;
+
+        if (_timer > diff)
+        {
+            _timer -= diff;
+            return;
+        }
+
+        _timer = FootsoldierScanMs;
+        Creature* watchman = me->FindNearestCreature(NPC_DUSKHAVEN_WATCHMAN, FootsoldierWatchmanReach);
+        if (!watchman || !me->IsValidAttackTarget(watchman) || !me->IsWithinLOSInMap(watchman))
+            return;
+
+        me->SetNoCallAssistance(true);
+        AttackStart(watchman);
+        if (!watchman->GetVictim() && watchman->IsAIEnabled)
+        {
+            watchman->SetNoCallAssistance(true);
+            watchman->AI()->AttackStart(me);
+        }
+    }
+
+private:
+    uint32 _timer = 0;
+};
+
+/*######
 ## Quest 14368 - Save the Children!
 ######*/
 
@@ -909,6 +966,7 @@ void AddSC_gilneas_c2()
     RegisterSpellScript(spell_gilneas_toss_keg);
     RegisterCreatureAI(npc_duskhaven_prince_liam);
     RegisterCreatureAI(npc_forsaken_invader_runner);
+    RegisterCreatureAI(npc_forsaken_footsoldier);
     RegisterCreatureAI(npc_gilneas_frightened_child);
     RegisterSpellScript(spell_gilneas_save_the_children);
 }

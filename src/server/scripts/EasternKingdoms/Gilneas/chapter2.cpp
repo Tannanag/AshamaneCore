@@ -1326,6 +1326,257 @@ private:
     uint32 _rapierTimer = 0;
 };
 
+/*######
+## Quest 14386 - Leader of the Pack: Dark Ranger Thyala 36312, Attack Mastiffs 36405/36409
+######*/
+
+// The Mastiff Whistle (68682) calls nine Attack Mastiffs 36405 to fixed points on the shore
+// (spell_q14386_call_attack_mastiffs) and one 36409 to the shore trigger nearest the player.
+// Thyala knocks back whatever stands before her the moment she is called out and turns on the
+// whistler, shoots the whistler whenever they stand off, and knocks back again every 10-13 s.
+// The mastiffs go for her alone, without pulling the watchmen into it, and vanish a second
+// after she falls. Mastiff damage does not take the kill from the player (flags_extra). A slain
+// Thyala lies 26 s and stands on her spot again 3 s later.
+enum LeaderOfThePack
+{
+    NPC_DARK_RANGER_THYALA              = 36312,
+    NPC_ATTACK_MASTIFF_WHISTLED         = 36409,
+    SPELL_CALL_ATTACK_MASTIFFS          = 68682,
+    SPELL_THYALA_SHOOT                  = 6660,
+    SPELL_THYALA_KNOCKBACK              = 68683,
+    SPELL_MASTIFF_LEAP                  = 68687,
+    SPELL_MASTIFF_TAUNT                 = 26281,
+    SPELL_MASTIFF_DEMORALIZING_ROAR     = 15971,
+};
+
+uint32 const ThyalaCorpseMs             = 26000;
+Seconds const ThyalaRespawn             = Seconds(3);
+uint32 const ThyalaShootMinMs           = 3000;
+uint32 const ThyalaShootMaxMs           = 5000;
+uint32 const ThyalaKnockbackMinMs       = 10000;
+uint32 const ThyalaKnockbackMaxMs       = 13000;
+uint32 const ThyalaRetryMs              = 1000;
+float const ThyalaShootMinRange         = 5.0f;
+float const ThyalaShootMaxRange         = 30.0f;
+float const ThyalaKnockbackReach        = 10.0f;
+
+struct npc_dark_ranger_thyala : public ScriptedAI
+{
+    npc_dark_ranger_thyala(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        _whistler.Clear();
+        _shootTimer = ThyalaRetryMs;
+        _knockbackTimer = urand(ThyalaKnockbackMinMs, ThyalaKnockbackMaxMs);
+    }
+
+    void SpellHit(Unit* caster, SpellInfo const* spell) override
+    {
+        if (spell->Id != SPELL_CALL_ATTACK_MASTIFFS || !caster->IsPlayer())
+            return;
+
+        _whistler = caster->GetGUID();
+        DoCastSelf(SPELL_THYALA_KNOCKBACK, true);
+        _knockbackTimer = urand(ThyalaKnockbackMinMs, ThyalaKnockbackMaxMs);
+        AttackStart(caster);
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        me->DespawnOrUnsummon(ThyalaCorpseMs, ThyalaRespawn);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        if (_shootTimer <= diff)
+        {
+            if (Unit* target = SelectShootTarget())
+            {
+                DoCast(target, SPELL_THYALA_SHOOT);
+                _shootTimer = urand(ThyalaShootMinMs, ThyalaShootMaxMs);
+            }
+            else
+                _shootTimer = ThyalaRetryMs;
+        }
+        else
+            _shootTimer -= diff;
+
+        if (_knockbackTimer <= diff)
+        {
+            if (me->IsWithinDistInMap(me->GetVictim(), ThyalaKnockbackReach))
+            {
+                DoCastSelf(SPELL_THYALA_KNOCKBACK);
+                _knockbackTimer = urand(ThyalaKnockbackMinMs, ThyalaKnockbackMaxMs);
+            }
+            else
+                _knockbackTimer = ThyalaRetryMs;
+        }
+        else
+            _knockbackTimer -= diff;
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    bool CanShoot(Unit* target) const
+    {
+        if (!target || !target->IsAlive() || !me->IsValidAttackTarget(target))
+            return false;
+
+        float dist = me->GetDistance(target);
+        return dist >= ThyalaShootMinRange && dist <= ThyalaShootMaxRange && me->IsWithinLOSInMap(target);
+    }
+
+    // the whistler first, whoever she is fighting otherwise
+    Unit* SelectShootTarget() const
+    {
+        if (Player* whistler = ObjectAccessor::GetPlayer(*me, _whistler))
+            if (CanShoot(whistler))
+                return whistler;
+
+        if (CanShoot(me->GetVictim()))
+            return me->GetVictim();
+
+        return nullptr;
+    }
+
+    ObjectGuid _whistler;
+    uint32 _shootTimer = 0;
+    uint32 _knockbackTimer = 0;
+};
+
+uint32 const MastiffSeekMs              = 200;
+uint32 const MastiffVanishMs            = 1000;
+uint32 const MastiffRetryMs             = 500;
+float const MastiffSeekReach            = 100.0f;
+float const MastiffLeashExtra           = 100.0f;
+uint32 const MastiffLeapChance          = 50;
+float const MastiffLeapMinRange         = 8.0f;
+float const MastiffLeapMaxRange         = 25.0f;
+float const MastiffCloseReach           = 5.0f;
+uint32 const MastiffTauntFirstMinMs     = 5000;
+uint32 const MastiffTauntFirstMaxMs     = 9000;
+uint32 const MastiffTauntMinMs          = 10000;
+uint32 const MastiffTauntMaxMs          = 12000;
+uint32 const MastiffRoarFirstMinMs      = 3000;
+uint32 const MastiffRoarFirstMaxMs      = 6000;
+uint32 const MastiffRoarMs              = 15000;
+
+// Both entries are summons that live only for Thyala: the whistled 36409 is the player's
+// guardian and has no threat list, so the fight is held on her guid rather than on UpdateVictim.
+struct npc_attack_mastiff : public ScriptedAI
+{
+    npc_attack_mastiff(Creature* creature) : ScriptedAI(creature) { }
+
+    void AttackStart(Unit* who) override
+    {
+        if (!who)
+            return;
+
+        me->SetNoCallAssistance(true);
+        me->m_CombatDistance = MastiffLeashExtra;
+        ScriptedAI::AttackStart(who);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_vanishing)
+            return;
+
+        if (_thyala.IsEmpty())
+        {
+            if (_seekTimer > diff)
+            {
+                _seekTimer -= diff;
+                return;
+            }
+
+            Creature* thyala = me->FindNearestCreature(NPC_DARK_RANGER_THYALA, MastiffSeekReach);
+            if (!thyala)
+            {
+                Vanish();
+                return;
+            }
+
+            _thyala = thyala->GetGUID();
+            _leap = roll_chance_i(MastiffLeapChance);
+            _tauntTimer = urand(MastiffTauntFirstMinMs, MastiffTauntFirstMaxMs);
+            _roarTimer = urand(MastiffRoarFirstMinMs, MastiffRoarFirstMaxMs);
+            AttackStart(thyala);
+        }
+
+        Creature* thyala = ObjectAccessor::GetCreature(*me, _thyala);
+        if (!thyala || !thyala->IsAlive() || thyala->IsInEvadeMode())
+        {
+            Vanish();
+            return;
+        }
+
+        if (me->GetVictim() != thyala)
+            AttackStart(thyala);
+
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        float dist = me->GetDistance(thyala);
+        if (_leap && dist >= MastiffLeapMinRange && dist <= MastiffLeapMaxRange)
+        {
+            _leap = false;
+            DoCast(thyala, SPELL_MASTIFF_LEAP);
+            return;
+        }
+
+        if (_tauntTimer <= diff)
+        {
+            if (dist <= MastiffCloseReach)
+            {
+                DoCast(thyala, SPELL_MASTIFF_TAUNT);
+                _tauntTimer = urand(MastiffTauntMinMs, MastiffTauntMaxMs);
+            }
+            else
+                _tauntTimer = MastiffRetryMs;
+        }
+        else
+            _tauntTimer -= diff;
+
+        if (me->GetEntry() == NPC_ATTACK_MASTIFF_WHISTLED)
+        {
+            if (_roarTimer <= diff)
+            {
+                if (dist <= MastiffCloseReach)
+                {
+                    DoCastSelf(SPELL_MASTIFF_DEMORALIZING_ROAR);
+                    _roarTimer = MastiffRoarMs;
+                }
+                else
+                    _roarTimer = MastiffRetryMs;
+            }
+            else
+                _roarTimer -= diff;
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    void Vanish()
+    {
+        _vanishing = true;
+        me->DespawnOrUnsummon(MastiffVanishMs);
+    }
+
+    ObjectGuid _thyala;
+    uint32 _seekTimer = MastiffSeekMs;
+    uint32 _tauntTimer = 0;
+    uint32 _roarTimer = 0;
+    bool _leap = false;
+    bool _vanishing = false;
+};
+
 void AddSC_gilneas_c2()
 {
     RegisterCreatureAI(npc_duskhaven_villager_runner);
@@ -1343,4 +1594,6 @@ void AddSC_gilneas_c2()
     RegisterSpellScript(spell_gilneas_fiery_boulder);
     RegisterSpellScript(spell_gilneas_catapult_launch);
     RegisterCreatureAI(npc_forsaken_captain);
+    RegisterCreatureAI(npc_dark_ranger_thyala);
+    RegisterCreatureAI(npc_attack_mastiff);
 }

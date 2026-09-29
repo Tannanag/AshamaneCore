@@ -2682,6 +2682,240 @@ private:
     bool _fighting = false;
 };
 
+/*######
+## Quest 14412 - Washed Up: the Hayward brothers and the Forsaken Castaways, phase 183
+######*/
+
+// Six castaways fight Tim, Walt, Trent and Ron Hayward on the beach, three of them on Tim.
+// Neither side can finish the other (creature_sparring_template), so a fight only ends when a
+// player kills the castaway. Each of the six is one spawn on the slope above the beach: it
+// runs down its own lane at 8 yd/s the moment it appears, to its post beside its brother, and
+// goes for him there. The post is its home from the start, so one pulled on the way comes
+// back to the post. The other castaways stand about the beach with their swords ready until a
+// player comes near. A castaway's corpse stays 39 s. Castaways go only for players on sight:
+// Sebastian and the brothers are hostile to them too.
+enum WashedUp
+{
+    NPC_TIM_HAYWARD                 = 36454,
+    NPC_WALT_HAYWARD                = 36455,
+    NPC_TRENT_HAYWARD               = 36491,
+    NPC_RON_HAYWARD                 = 36492,
+
+    SPELL_PLANKED                   = 75395
+};
+
+// Route.front() is the spawn point and Route.back() the post, with the facing it takes there.
+struct CastawayLane
+{
+    uint32 Brother;
+    std::vector<Position> Route;
+};
+
+std::array<CastawayLane, 6> const CastawayLanes =
+{ {
+    { NPC_RON_HAYWARD, {
+        { -2324.167f, 2246.646f, 8.907f }, { -2323.221f, 2248.409f, 8.061f }, { -2321.803f, 2251.055f, 5.953f },
+        { -2320.385f, 2253.700f, 3.841f }, { -2318.967f, 2256.346f, 1.974f }, { -2317.549f, 2258.991f, 0.365f },
+        { -2313.894f, 2265.714f, 0.549f }, { -2308.644f, 2270.214f, 0.549f },
+        { -2306.757f, 2271.391f, 0.188f, 5.346f } } },
+    { NPC_TRENT_HAYWARD, {
+        { -2351.700f, 2303.554f, 8.474f }, { -2344.650f, 2295.500f, 0.490f }, { -2328.942f, 2293.398f, 0.902f },
+        { -2325.942f, 2292.898f, 0.652f }, { -2319.734f, 2291.795f, 0.314f }, { -2314.852f, 2285.272f, 0.784f },
+        { -2311.102f, 2279.772f, 0.534f },
+        { -2308.969f, 2276.748f, 0.254f, 5.334f } } },
+    { NPC_TIM_HAYWARD, {
+        { -2343.314f, 2312.708f, 8.626f }, { -2337.340f, 2307.110f, 0.423f }, { -2325.344f, 2299.993f, 0.694f },
+        { -2320.344f, 2296.993f, 0.694f }, { -2316.347f, 2294.377f, 0.465f }, { -2309.255f, 2289.290f, 0.338f },
+        { -2308.164f, 2288.204f, 0.211f, 5.634f } } },
+    { NPC_WALT_HAYWARD, {
+        { -2358.651f, 2251.280f, 10.976f }, { -2340.230f, 2263.750f, 0.391f }, { -2334.638f, 2266.781f, 0.667f },
+        { -2331.138f, 2268.781f, 0.917f }, { -2326.888f, 2271.031f, 0.667f }, { -2324.388f, 2272.281f, 0.417f },
+        { -2311.545f, 2279.313f, 0.443f },
+        { -2309.847f, 2279.136f, 0.322f, 6.179f } } },
+    { NPC_TIM_HAYWARD, {
+        { -2325.948f, 2333.441f, 8.005f }, { -2328.670f, 2317.590f, 0.781f }, { -2326.418f, 2315.505f, 0.758f },
+        { -2324.168f, 2313.255f, 0.758f }, { -2323.668f, 2312.505f, 1.258f }, { -2322.168f, 2311.005f, 2.258f },
+        { -2321.418f, 2310.505f, 1.508f }, { -2320.168f, 2309.005f, 0.758f }, { -2316.168f, 2305.005f, 0.758f },
+        { -2315.418f, 2304.255f, 0.758f }, { -2314.168f, 2302.755f, 0.508f }, { -2310.665f, 2298.920f, 0.235f },
+        { -2306.661f, 2289.369f, 0.143f, 5.109f } } },
+    { NPC_TIM_HAYWARD, {
+        { -2375.964f, 2284.384f, 8.675f }, { -2360.340f, 2284.620f, 0.682f }, { -2358.124f, 2285.388f, 0.990f },
+        { -2352.124f, 2285.388f, 0.740f }, { -2346.124f, 2285.388f, 0.490f }, { -2336.374f, 2285.638f, 0.740f },
+        { -2329.374f, 2285.638f, 0.490f }, { -2318.908f, 2285.656f, 0.299f }, { -2315.657f, 2285.778f, 0.541f },
+        { -2312.907f, 2285.778f, 0.791f }, { -2309.907f, 2285.778f, 0.541f },
+        { -2308.906f, 2285.900f, 0.283f, 0.024f } } }
+} };
+
+uint32 const CastawayCorpseDelay        = 39;
+uint32 const CastawayScanMs             = 2000;
+float const CastawayBrotherReach        = 30.0f;
+uint32 const PlankedFirstMinMs          = 5000;
+uint32 const PlankedFirstMaxMs          = 13000;
+uint32 const PlankedRepeatMinMs         = 11000;
+uint32 const PlankedRepeatMaxMs         = 20000;
+
+struct npc_gilneas_forsaken_castaway : public ScriptedAI
+{
+    npc_gilneas_forsaken_castaway(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        me->SetCorpseDelay(CastawayCorpseDelay);
+        _plankedTimer = urand(PlankedFirstMinMs, PlankedFirstMaxMs);
+        _scanTimer = CastawayScanMs;
+        _running = false;
+
+        float x, y, z;
+        me->GetRespawnPosition(x, y, z);
+        Position spawn(x, y, z);
+        _lane = nullptr;
+        for (CastawayLane const& lane : CastawayLanes)
+            if (lane.Route.front().GetExactDist2d(&spawn) < 1.0f)
+                _lane = &lane;
+
+        if (!_lane)
+            return;
+
+        // Reset also runs on the way home from a fight; only one standing on its spawn point
+        // has just appeared.
+        _setOff = me->GetExactDist2d(&_lane->Route.front()) < 1.0f;
+        me->SetHomePosition(_lane->Route.back());
+    }
+
+    void JustReachedHome() override
+    {
+        _setOff = false;
+        _scanTimer = 0;
+    }
+
+    void MoveInLineOfSight(Unit* who) override
+    {
+        if (_running || !who->GetCharmerOrOwnerPlayerOrPlayerItself())
+            return;
+
+        ScriptedAI::MoveInLineOfSight(who);
+    }
+
+    void EnterCombat(Unit* /*who*/) override
+    {
+        _running = false;
+        me->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_ONESHOT_NONE);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (UpdateVictim())
+        {
+            if (_plankedTimer > diff)
+                _plankedTimer -= diff;
+            else if (me->IsWithinMeleeRange(me->GetVictim()))
+            {
+                DoCastVictim(SPELL_PLANKED);
+                _plankedTimer = urand(PlankedRepeatMinMs, PlankedRepeatMaxMs);
+            }
+
+            DoMeleeAttackIfReady();
+            return;
+        }
+
+        if (!_lane || me->IsInEvadeMode())
+            return;
+
+        if (_setOff)
+        {
+            _setOff = false;
+            _running = true;
+            // MoveSmoothPath overwrites the first point, the spawn point, with the current position.
+            me->GetMotionMaster()->MoveSmoothPath(POINT_POST, _lane->Route.data(), _lane->Route.size(), false, false);
+            return;
+        }
+
+        if (_running)
+        {
+            if (!me->movespline->Finalized())
+                return;
+
+            _running = false;
+            _scanTimer = 0;
+        }
+
+        if (_scanTimer > diff)
+        {
+            _scanTimer -= diff;
+            return;
+        }
+
+        _scanTimer = CastawayScanMs;
+        Creature* brother = me->FindNearestCreature(_lane->Brother, CastawayBrotherReach);
+        if (!brother || !me->IsValidAttackTarget(brother))
+            return;
+
+        me->SetNoCallAssistance(true);
+        AttackStart(brother);
+        if (!brother->GetVictim() && brother->IsAIEnabled)
+            brother->AI()->AttackStart(me);
+    }
+
+private:
+    static constexpr uint32 POINT_POST = 1;
+
+    CastawayLane const* _lane = nullptr;
+    uint32 _plankedTimer = 0;
+    uint32 _scanTimer = 0;
+    bool _setOff = false;
+    bool _running = false;
+};
+
+// A brother keeps his spot: he fights whichever castaway comes at him from where he stands,
+// turns to another one in reach if his own is pulled away, and with none left holds his sword
+// ready facing the way he stood. He never goes looking for a castaway himself.
+struct npc_gilneas_hayward_brother : public ScriptedAI
+{
+    npc_gilneas_hayward_brother(Creature* creature) : ScriptedAI(creature)
+    {
+        SetCombatMovement(false);
+    }
+
+    void Reset() override
+    {
+        me->SetNoCallAssistance(true);
+        me->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_STATE_READY1H);
+    }
+
+    // LoadCreaturesAddon on the way home puts the addon's emote back.
+    void JustReachedHome() override
+    {
+        me->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_STATE_READY1H);
+    }
+
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+
+    void EnterCombat(Unit* /*who*/) override
+    {
+        me->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_ONESHOT_NONE);
+    }
+
+    void UpdateAI(uint32 /*diff*/) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        if (!me->IsWithinMeleeRange(me->GetVictim()))
+        {
+            for (Unit* attacker : me->getAttackers())
+            {
+                if (attacker != me->GetVictim() && me->IsWithinMeleeRange(attacker) && me->IsValidAttackTarget(attacker))
+                {
+                    AttackStart(attacker);
+                    break;
+                }
+            }
+        }
+
+        DoMeleeAttackIfReady();
+    }
+};
+
 void AddSC_gilneas_c2()
 {
     RegisterCreatureAI(npc_duskhaven_villager_runner);
@@ -2716,4 +2950,6 @@ void AddSC_gilneas_c2()
     RegisterCreatureAI(npc_gilneas_chance);
     RegisterCreatureAI(npc_gilneas_lucius_the_cruel);
     RegisterCreatureAI(npc_gilneas_grandma_wahl);
+    RegisterCreatureAI(npc_gilneas_forsaken_castaway);
+    RegisterCreatureAI(npc_gilneas_hayward_brother);
 }

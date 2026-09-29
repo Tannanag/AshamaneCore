@@ -1134,7 +1134,7 @@ struct npc_forsaken_catapult : public NullCreatureAI
             passenger->ClearUnitState(UNIT_STATE_ROOT);
             passenger->SetControlled(true, UNIT_STATE_ROOT);
         }
-        // Out of the launch seat, thrown or not: gravity back before the exit lifts the root.
+        // Out of the launch seat without being thrown: gravity back before the exit lifts the root.
         else if (seatId == SEAT_CATAPULT_LAUNCH)
             passenger->SetDisableGravity(false);
 
@@ -1161,6 +1161,9 @@ struct npc_forsaken_catapult : public NullCreatureAI
 
             DoCastSelf(SPELL_CATAPULT_LAUNCH_SAFE_FALL, true);
             float angle = release.GetAngle(&dest);
+            // Before the exit: a passenger leaving with gravity off counts as flying and gets
+            // the vehicle's Parachute, whose feather fall stretches the throw past the aim point.
+            player->SetDisableGravity(false);
             player->ExitVehicle();
             player->NearTeleportTo(release.GetPositionX(), release.GetPositionY(), release.GetPositionZ(), angle);
             // The server still holds the pre-teleport position; an origin one yard behind it along

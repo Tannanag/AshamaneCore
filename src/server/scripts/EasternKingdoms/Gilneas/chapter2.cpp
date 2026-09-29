@@ -1749,24 +1749,10 @@ Seconds const WatchmanRespawn           = Seconds(30);
 float const WatchmanSeatSpeed           = 200.0f;
 
 // Seat 5966 sits on the carrier model's attachment 16 (upper back), which the join event
-// ignores. Model-space positions from the 7.3.5 worgen and Gilnean human models, plus the
-// seat's own offset (0.52, 0.25, -0.25).
-struct CarrierBack
-{
-    uint8 Gender;
-    bool WorgenForm;
-    Position Attachment;
-};
-
-std::array<CarrierBack, 4> const CarrierBacks =
-{ {
-    { GENDER_MALE,   true,  { -0.2193f, -0.0221f, 2.1411f } },
-    { GENDER_FEMALE, true,  { -0.2043f,  0.0211f, 1.7910f } },
-    { GENDER_MALE,   false, { -0.1370f,  0.0000f, 1.5486f } },
-    { GENDER_FEMALE, false, { -0.0609f,  0.0000f, 1.4479f } }
-} };
-
-Position const WatchmanSeatOffset = { 0.52f, 0.25f, -0.25f };
+// ignores: the 7.3.5 male and female worgen positions plus the seat's own offset
+// (0.52, 0.25, -0.25). Players cannot take human form yet at this point.
+Position const WatchmanOnMaleWorgen   = { 0.3007f, 0.2279f, 1.8911f };
+Position const WatchmanOnFemaleWorgen = { 0.3157f, 0.2711f, 1.5410f };
 
 static Creature* GetRescuedWatchman(Unit* carrier)
 {
@@ -1894,34 +1880,23 @@ private:
         STATE_GONE
     };
 
-    // Replaces the join event's spline to the bare seat offset. Carriers not in the table keep it.
+    // Replaces the join event's spline to the bare seat offset. Other races keep it.
     void SeatOnBack(Player* carrier)
     {
         if (carrier->getRace() != RACE_WORGEN)
             return;
 
-        uint8 gender = carrier->GetByteValue(PLAYER_BYTES_3, PLAYER_BYTES_3_OFFSET_GENDER);
-        bool worgenForm = carrier->HasAuraType(SPELL_AURA_WORGEN_ALTERED_FORM);
-        for (CarrierBack const& back : CarrierBacks)
-        {
-            if (back.Gender != gender || back.WorgenForm != worgenForm)
-                continue;
+        Position const& seat = carrier->GetByteValue(PLAYER_BYTES_3, PLAYER_BYTES_3_OFFSET_GENDER) == GENDER_FEMALE
+            ? WatchmanOnFemaleWorgen : WatchmanOnMaleWorgen;
+        me->m_movementInfo.transport.pos.Relocate(seat.GetPositionX(), seat.GetPositionY(), seat.GetPositionZ(), 0.0f);
 
-            float scale = carrier->GetObjectScale();
-            float x = back.Attachment.GetPositionX() * scale + WatchmanSeatOffset.GetPositionX();
-            float y = back.Attachment.GetPositionY() * scale + WatchmanSeatOffset.GetPositionY();
-            float z = back.Attachment.GetPositionZ() * scale + WatchmanSeatOffset.GetPositionZ();
-            me->m_movementInfo.transport.pos.Relocate(x, y, z, 0.0f);
-
-            Movement::MoveSplineInit init(me);
-            init.DisableTransportPathTransformations();
-            init.MoveTo(x, y, z, false, true);
-            init.SetFacing(0.0f);
-            init.SetTransportEnter();
-            init.SetVelocity(WatchmanSeatSpeed);
-            init.Launch();
-            return;
-        }
+        Movement::MoveSplineInit init(me);
+        init.DisableTransportPathTransformations();
+        init.MoveTo(seat.GetPositionX(), seat.GetPositionY(), seat.GetPositionZ(), false, true);
+        init.SetFacing(0.0f);
+        init.SetTransportEnter();
+        init.SetVelocity(WatchmanSeatSpeed);
+        init.Launch();
     }
 
     void RemoveSparkles()

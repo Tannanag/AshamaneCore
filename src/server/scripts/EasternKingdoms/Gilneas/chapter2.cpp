@@ -2688,9 +2688,10 @@ private:
 
 // Six castaways fight Tim, Walt, Trent and Ron Hayward on the beach, three of them on Tim.
 // Neither side can finish the other (creature_sparring_template), so a fight only ends when a
-// player kills the castaway. Each of the six is one spawn on the slope above the beach: it
-// runs down its own lane at 8 yd/s the moment it appears, to its post beside its brother, and
-// goes for him there. The post is its home from the start, so one pulled on the way comes
+// player kills the castaway. Each of the six is one spawn above the beach: the moment it
+// appears, five of them leap down from the hill or the house and the one on the hill runs
+// down it, then each runs its own lane at 8 yd/s to its post beside its brother and goes for
+// him there. The post is its home from the start, so one pulled on the way comes
 // back to the post. The other castaways stand about the beach with their swords ready until a
 // player comes near. A castaway's corpse stays 39 s. Castaways go only for players on sight:
 // Sebastian and the brothers are hostile to them too.
@@ -2705,40 +2706,45 @@ enum WashedUp
 };
 
 // Route.front() is the spawn point and Route.back() the post, with the facing it takes there.
+// With JumpMs set, the castaway leaps from the spawn point to Route[1] in that time and runs
+// the rest from there; without, it runs the whole route down the hill.
 struct CastawayLane
 {
     uint32 Brother;
+    uint32 JumpMs;
     std::vector<Position> Route;
 };
 
 std::array<CastawayLane, 6> const CastawayLanes =
 { {
-    { NPC_RON_HAYWARD, {
-        { -2324.167f, 2246.646f, 8.907f }, { -2323.221f, 2248.409f, 8.061f }, { -2321.803f, 2251.055f, 5.953f },
-        { -2320.385f, 2253.700f, 3.841f }, { -2318.967f, 2256.346f, 1.974f }, { -2317.549f, 2258.991f, 0.365f },
+    { NPC_RON_HAYWARD, 0, {
+        { -2324.167f, 2246.646f, 8.907f }, { -2323.221f, 2248.409f, 8.061f }, { -2322.748f, 2249.291f, 7.414f },
+        { -2322.275f, 2250.173f, 6.856f }, { -2321.803f, 2251.055f, 5.953f }, { -2320.857f, 2252.818f, 5.186f },
+        { -2320.385f, 2253.700f, 3.841f }, { -2319.912f, 2254.582f, 3.546f }, { -2319.440f, 2255.464f, 2.864f },
+        { -2318.967f, 2256.346f, 1.974f }, { -2318.022f, 2258.109f, 0.902f }, { -2317.549f, 2258.991f, 0.365f },
         { -2313.894f, 2265.714f, 0.549f }, { -2308.644f, 2270.214f, 0.549f },
         { -2306.757f, 2271.391f, 0.188f, 5.346f } } },
-    { NPC_TRENT_HAYWARD, {
+    { NPC_TRENT_HAYWARD, 1670, {
         { -2351.700f, 2303.554f, 8.474f }, { -2344.650f, 2295.500f, 0.490f }, { -2328.942f, 2293.398f, 0.902f },
         { -2325.942f, 2292.898f, 0.652f }, { -2319.734f, 2291.795f, 0.314f }, { -2314.852f, 2285.272f, 0.784f },
         { -2311.102f, 2279.772f, 0.534f },
         { -2308.969f, 2276.748f, 0.254f, 5.334f } } },
-    { NPC_TIM_HAYWARD, {
+    { NPC_TIM_HAYWARD, 1449, {
         { -2343.314f, 2312.708f, 8.626f }, { -2337.340f, 2307.110f, 0.423f }, { -2325.344f, 2299.993f, 0.694f },
         { -2320.344f, 2296.993f, 0.694f }, { -2316.347f, 2294.377f, 0.465f }, { -2309.255f, 2289.290f, 0.338f },
         { -2308.164f, 2288.204f, 0.211f, 5.634f } } },
-    { NPC_WALT_HAYWARD, {
+    { NPC_WALT_HAYWARD, 2567, {
         { -2358.651f, 2251.280f, 10.976f }, { -2340.230f, 2263.750f, 0.391f }, { -2334.638f, 2266.781f, 0.667f },
         { -2331.138f, 2268.781f, 0.917f }, { -2326.888f, 2271.031f, 0.667f }, { -2324.388f, 2272.281f, 0.417f },
         { -2311.545f, 2279.313f, 0.443f },
         { -2309.847f, 2279.136f, 0.322f, 6.179f } } },
-    { NPC_TIM_HAYWARD, {
+    { NPC_TIM_HAYWARD, 1102, {
         { -2325.948f, 2333.441f, 8.005f }, { -2328.670f, 2317.590f, 0.781f }, { -2326.418f, 2315.505f, 0.758f },
         { -2324.168f, 2313.255f, 0.758f }, { -2323.668f, 2312.505f, 1.258f }, { -2322.168f, 2311.005f, 2.258f },
         { -2321.418f, 2310.505f, 1.508f }, { -2320.168f, 2309.005f, 0.758f }, { -2316.168f, 2305.005f, 0.758f },
         { -2315.418f, 2304.255f, 0.758f }, { -2314.168f, 2302.755f, 0.508f }, { -2310.665f, 2298.920f, 0.235f },
         { -2306.661f, 2289.369f, 0.143f, 5.109f } } },
-    { NPC_TIM_HAYWARD, {
+    { NPC_TIM_HAYWARD, 1097, {
         { -2375.964f, 2284.384f, 8.675f }, { -2360.340f, 2284.620f, 0.682f }, { -2358.124f, 2285.388f, 0.990f },
         { -2352.124f, 2285.388f, 0.740f }, { -2346.124f, 2285.388f, 0.490f }, { -2336.374f, 2285.638f, 0.740f },
         { -2329.374f, 2285.638f, 0.490f }, { -2318.908f, 2285.656f, 0.299f }, { -2315.657f, 2285.778f, 0.541f },
@@ -2763,6 +2769,7 @@ struct npc_gilneas_forsaken_castaway : public ScriptedAI
         me->SetCorpseDelay(CastawayCorpseDelay);
         _plankedTimer = urand(PlankedFirstMinMs, PlankedFirstMaxMs);
         _scanTimer = CastawayScanMs;
+        _jumping = false;
         _running = false;
 
         float x, y, z;
@@ -2790,7 +2797,7 @@ struct npc_gilneas_forsaken_castaway : public ScriptedAI
 
     void MoveInLineOfSight(Unit* who) override
     {
-        if (_running || !who->GetCharmerOrOwnerPlayerOrPlayerItself())
+        if (_jumping || _running || !who->GetCharmerOrOwnerPlayerOrPlayerItself())
             return;
 
         ScriptedAI::MoveInLineOfSight(who);
@@ -2798,6 +2805,7 @@ struct npc_gilneas_forsaken_castaway : public ScriptedAI
 
     void EnterCombat(Unit* /*who*/) override
     {
+        _jumping = false;
         _running = false;
         me->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_ONESHOT_NONE);
     }
@@ -2824,9 +2832,28 @@ struct npc_gilneas_forsaken_castaway : public ScriptedAI
         if (_setOff)
         {
             _setOff = false;
-            _running = true;
-            // MoveSmoothPath overwrites the first point, the spawn point, with the current position.
-            me->GetMotionMaster()->MoveSmoothPath(POINT_POST, _lane->Route.data(), _lane->Route.size(), false, false);
+            if (_lane->JumpMs)
+            {
+                // The core times the arc from its length at speedXY and makes it speedZ^2 / 2g
+                // high, so these give the jump its duration under normal gravity.
+                float seconds = _lane->JumpMs / float(IN_MILLISECONDS);
+                Position const& landing = _lane->Route[1];
+                _jumping = true;
+                me->GetMotionMaster()->MoveJump(landing, me->GetExactDist(&landing) / seconds, Movement::gravity * seconds / 2.0f, POINT_LANDED);
+            }
+            else
+                RunFrom(0);
+            return;
+        }
+
+        // The run goes into the active slot only once the jump has left the controlled one.
+        if (_jumping)
+        {
+            if (!me->movespline->Finalized() || me->GetMotionMaster()->GetMotionSlot(MOTION_SLOT_CONTROLLED))
+                return;
+
+            _jumping = false;
+            RunFrom(1);
             return;
         }
 
@@ -2857,12 +2884,21 @@ struct npc_gilneas_forsaken_castaway : public ScriptedAI
     }
 
 private:
-    static constexpr uint32 POINT_POST = 1;
+    static constexpr uint32 POINT_LANDED = 1;
+    static constexpr uint32 POINT_POST = 2;
+
+    // MoveSmoothPath overwrites the first point, the spawn or landing point, with the current position.
+    void RunFrom(size_t node)
+    {
+        _running = true;
+        me->GetMotionMaster()->MoveSmoothPath(POINT_POST, _lane->Route.data() + node, _lane->Route.size() - node, false, false);
+    }
 
     CastawayLane const* _lane = nullptr;
     uint32 _plankedTimer = 0;
     uint32 _scanTimer = 0;
     bool _setOff = false;
+    bool _jumping = false;
     bool _running = false;
 };
 

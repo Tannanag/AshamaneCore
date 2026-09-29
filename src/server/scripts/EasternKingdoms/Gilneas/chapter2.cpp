@@ -29,6 +29,7 @@
 #include "PassiveAI.h"
 #include "Player.h"
 #include "PhaseShift.h"
+#include "PhasingHandler.h"
 #include "Random.h"
 #include "ScriptedCreature.h"
 #include "SpellAuras.h"
@@ -159,6 +160,36 @@ private:
 };
 
 /*######
+## Duskhaven Villager 36453 - the crowd in Greymane Manor
+######*/
+
+// The villagers waiting in the manor hall talk among themselves, each every 6-25 s. They
+// take no part in the quakes.
+uint32 const ManorVillagerTalkMinMs = 6000;
+uint32 const ManorVillagerTalkMaxMs = 25000;
+
+struct npc_greymane_manor_villager : public NullCreatureAI
+{
+    npc_greymane_manor_villager(Creature* creature) : NullCreatureAI(creature),
+        _talkTimer(urand(0, ManorVillagerTalkMaxMs)) { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_talkTimer > diff)
+        {
+            _talkTimer -= diff;
+            return;
+        }
+
+        _talkTimer = urand(ManorVillagerTalkMinMs, ManorVillagerTalkMaxMs);
+        me->HandleEmoteCommand(EMOTE_ONESHOT_TALK);
+    }
+
+private:
+    uint32 _talkTimer;
+};
+
+/*######
 ## Duskhaven quakes - phases 181 to 183
 ######*/
 
@@ -248,7 +279,8 @@ public:
             std::list<Creature*> nearby;
             player->GetCreatureListWithEntryInGrid(nearby, NPC_DUSKHAVEN_VILLAGER, VillagerFlinchRange);
             for (Creature* villager : nearby)
-                if (villager->IsAlive() && player->IsInPhase(villager) && !dynamic_cast<npc_duskhaven_villager_runner*>(villager->AI()))
+                if (villager->IsAlive() && player->IsInPhase(villager) && !dynamic_cast<npc_duskhaven_villager_runner*>(villager->AI())
+                    && !dynamic_cast<npc_greymane_manor_villager*>(villager->AI()))
                     villagers.insert(villager);
         }
 
@@ -2960,6 +2992,335 @@ struct npc_gilneas_hayward_brother : public ScriptedAI
     }
 };
 
+/*######
+## Quest 14465 - To Greymane Manor, the ride
+######*/
+
+// Taking the quest from Gwen Armstead puts the player on a Swift Mountain Horse (69256 -> 69255,
+// ridden with Carriage Ride 69254, which adds phase 184). 1.6 s later the horse runs at 13 yd/s
+// out through Duskhaven's north gate and up the hill road to Greymane Manor, 30 s in all, sets
+// the rider down inside the manor gate and is gone 4.5 s later. A rider who gets off on the way
+// is left where they are.
+enum ToGreymaneManorRide
+{
+    POINT_MANOR_GATE                    = 1,
+
+    SPELL_UPDATE_ZONE_AURAS_AND_PHASE   = 93862
+};
+
+Milliseconds const SwiftMountainHorseDepart = Milliseconds(1600);
+uint32 const SwiftMountainHorseGoneMs       = 4500;
+float const SwiftMountainHorseSpeed         = 13.0f;
+float const SwiftMountainHorseStep          = 6.0f;
+// A floor lying on the ground (a road, a threshold) counts; anything higher is a roof or a tree.
+float const SwiftMountainHorseFloorAbove    = 3.0f;
+
+// Node 0 is replaced by wherever the horse stands. Heights are only a fallback; each point is
+// put on the ground when the route is built.
+std::array<Position, 20> const SwiftMountainHorseRoute =
+{ {
+    { -1904.04f, 2255.25f, 42.41f },
+    { -1833.01f, 2321.72f, 38.02f },
+    { -1817.84f, 2333.37f, 36.34f },
+    { -1801.99f, 2345.57f, 42.00f },
+    { -1736.91f, 2358.28f, 64.59f },
+    { -1732.16f, 2373.78f, 61.34f },
+    { -1724.66f, 2392.78f, 61.59f },
+    { -1714.41f, 2407.03f, 65.34f },
+    { -1703.16f, 2422.78f, 72.84f },
+    { -1698.91f, 2429.28f, 75.84f },
+    { -1699.16f, 2441.28f, 79.34f },
+    { -1700.41f, 2452.03f, 82.09f },
+    { -1702.66f, 2460.53f, 83.59f },
+    { -1704.41f, 2473.53f, 87.09f },
+    { -1701.16f, 2480.03f, 89.84f },
+    { -1698.16f, 2486.78f, 92.59f },
+    { -1693.66f, 2493.03f, 94.84f },
+    { -1686.16f, 2502.53f, 97.59f },
+    { -1678.84f, 2511.73f, 97.94f },
+    { -1672.35f, 2517.43f, 97.94f }
+} };
+
+struct npc_gilneas_swift_mountain_horse : public NullCreatureAI
+{
+    npc_gilneas_swift_mountain_horse(Creature* creature) : NullCreatureAI(creature) { }
+
+    void PassengerBoarded(Unit* passenger, int8 /*seatId*/, bool apply) override
+    {
+        if (passenger->GetTypeId() != TYPEID_PLAYER)
+            return;
+
+        if (apply)
+        {
+            if (!_riderGuid.IsEmpty())
+                return;
+
+            // Held until it sets off, or the rider could walk it about.
+            _riderGuid = passenger->GetGUID();
+            me->SetControlled(true, UNIT_STATE_ROOT);
+            _scheduler.Schedule(SwiftMountainHorseDepart, [this](TaskContext /*context*/)
+            {
+                me->SetControlled(false, UNIT_STATE_ROOT);
+                me->SetSpeed(MOVE_RUN, SwiftMountainHorseSpeed);
+                std::vector<Position> route = BuildRoute();
+                me->GetMotionMaster()->MoveSmoothPath(POINT_MANOR_GATE, route.data(), route.size(), false, false);
+            });
+            return;
+        }
+
+        if (_done)
+            return;
+
+        _done = true;
+        _scheduler.CancelAll();
+        me->StopMoving();
+        me->DespawnOrUnsummon(SwiftMountainHorseGoneMs);
+    }
+
+    void MovementInform(uint32 type, uint32 pointId) override
+    {
+        if (type != EFFECT_MOTION_TYPE || pointId != POINT_MANOR_GATE || _done)
+            return;
+
+        // Not from inside the spline's finalize.
+        _scheduler.Schedule(Milliseconds(0), [this](TaskContext /*context*/)
+        {
+            _done = true;
+            Player* rider = ObjectAccessor::GetPlayer(*me, _riderGuid);
+            DoCastSelf(SPELL_EJECT_ALL_PASSENGERS, true);
+            if (rider)
+                me->CastSpell(rider, SPELL_UPDATE_ZONE_AURAS_AND_PHASE, true);
+            me->DespawnOrUnsummon(SwiftMountainHorseGoneMs);
+        });
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+    }
+
+private:
+    // The road cut into steps no longer than SwiftMountainHorseStep, each on the ground or on a
+    // floor just above it: pathfinding is off, and a spline between the corners alone would cut
+    // through the hillside.
+    std::vector<Position> BuildRoute() const
+    {
+        std::vector<Position> route;
+        route.push_back(me->GetPosition());
+
+        Position from = me->GetPosition();
+        for (size_t i = 1; i < SwiftMountainHorseRoute.size(); ++i)
+        {
+            Position const& to = SwiftMountainHorseRoute[i];
+            uint32 steps = std::max<uint32>(1, uint32(std::ceil(from.GetExactDist2d(&to) / SwiftMountainHorseStep)));
+            for (uint32 step = 1; step <= steps; ++step)
+            {
+                float t = float(step) / float(steps);
+                float x = from.GetPositionX() + (to.GetPositionX() - from.GetPositionX()) * t;
+                float y = from.GetPositionY() + (to.GetPositionY() - from.GetPositionY()) * t;
+                float z = from.GetPositionZ() + (to.GetPositionZ() - from.GetPositionZ()) * t;
+                route.emplace_back(x, y, GroundZ(x, y, z));
+            }
+            from = to;
+        }
+
+        return route;
+    }
+
+    float GroundZ(float x, float y, float fallback) const
+    {
+        Map const* map = me->GetMap();
+        float ground = map->GetStaticHeight(me->GetPhaseShift(), x, y, MAX_HEIGHT, false);
+        if (ground <= INVALID_HEIGHT)
+            return fallback;
+
+        float floor = map->GetStaticHeight(me->GetPhaseShift(), x, y, ground + SwiftMountainHorseFloorAbove, true, SwiftMountainHorseFloorAbove + 1.0f);
+        return floor > ground ? floor : ground;
+    }
+
+    TaskScheduler _scheduler;
+    ObjectGuid _riderGuid;
+    bool _done = false;
+};
+
+/*######
+## The stagecoach parked at the Greymane Manor gate
+######*/
+
+// The Stagecoach Harness 38755 stands at the gate with its two Stagecoach Horses and the
+// Stagecoach Carriage 44928 on it; in the carriage sit Marie Allen, Gwen Armstead, Krennan
+// Aranas and a watchman, with Lorna Crowley and a second watchman up on the roof. The roof
+// watchman is only there while the player rides up to the manor (phase 184). Each vehicle puts
+// out and seats its own passengers; the seat table has the horses inside the harness and faces
+// everyone forward, so each is placed again where it belongs.
+enum GreymaneManorStagecoach
+{
+    NPC_STAGECOACH_HORSE        = 43338,
+    NPC_STAGECOACH_CARRIAGE     = 44928,
+    NPC_COACH_MARIE_ALLEN       = 38853,
+    NPC_COACH_GWEN_ARMSTEAD     = 44460,
+    NPC_COACH_KRENNAN_ARANAS    = 36138,
+    NPC_COACH_WATCHMAN          = 43907,
+    NPC_COACH_ROOF_WATCHMAN     = 37946,
+    NPC_COACH_LORNA_CROWLEY     = 51409,
+
+    PHASE_CARRIAGE_RIDE         = 184
+};
+
+struct StagecoachSeat
+{
+    uint32 Entry;
+    int8 Seat;
+    Position Offset;
+};
+
+std::array<StagecoachSeat, 3> const StagecoachHarnessSeats =
+{ {
+    { NPC_STAGECOACH_HORSE,     0, { 3.4764757f, -0.7888257f, 0.0f, 0.0f } },
+    { NPC_STAGECOACH_HORSE,     1, { 3.4764752f, 0.7888333f, 0.0f, 0.0f } },
+    { NPC_STAGECOACH_CARRIAGE,  2, { 0.0f, 0.0f, -0.0138889f, 0.0f } }
+} };
+
+std::array<StagecoachSeat, 6> const StagecoachCarriageSeats =
+{ {
+    { NPC_COACH_MARIE_ALLEN,    1, { 0.25f, 0.0f, -0.4f, 0.0f } },
+    { NPC_COACH_GWEN_ARMSTEAD,  2, { 0.0f, 0.0f, -0.4f, float(M_PI) } },
+    { NPC_COACH_KRENNAN_ARANAS, 3, { 0.0f, 0.0f, -0.4f, float(M_PI) } },
+    { NPC_COACH_WATCHMAN,       4, { 0.0f, -0.8f, -0.4f, float(M_PI) } },
+    { NPC_COACH_ROOF_WATCHMAN,  5, { 1.0f, -1.8f, 3.1f, 0.0f } },
+    { NPC_COACH_LORNA_CROWLEY,  6, { 1.0f, 0.4f, 3.0f, float(M_PI) / 6.0f } }
+} };
+
+template<size_t N>
+struct npc_gilneas_parked_stagecoach : public NullCreatureAI
+{
+    npc_gilneas_parked_stagecoach(Creature* creature, std::array<StagecoachSeat, N> const& seats) : NullCreatureAI(creature), _seats(seats) { }
+
+    void PassengerBoarded(Unit* passenger, int8 seatId, bool apply) override
+    {
+        if (!apply)
+            return;
+
+        for (StagecoachSeat const& seat : _seats)
+            if (seat.Seat == seatId && seat.Entry == passenger->GetEntry())
+                Reseat(passenger, seat.Offset);
+    }
+
+    // Seated on the first update rather than on creation: a passenger can only board a vehicle
+    // that is in the world.
+    void UpdateAI(uint32 /*diff*/) override
+    {
+        if (_boarded)
+            return;
+
+        _boarded = true;
+        for (StagecoachSeat const& seat : _seats)
+        {
+            TempSummon* passenger = me->SummonCreature(seat.Entry, me->GetPosition(), TEMPSUMMON_MANUAL_DESPAWN);
+            if (!passenger)
+                continue;
+
+            // Gone with the vehicle, as a vehicle_template_accessory would be.
+            passenger->AddUnitTypeMask(UNIT_MASK_ACCESSORY);
+            if (seat.Entry == NPC_COACH_ROOF_WATCHMAN)
+            {
+                PhasingHandler::ResetPhaseShift(passenger);
+                PhasingHandler::AddPhase(passenger, PHASE_CARRIAGE_RIDE, true);
+            }
+            passenger->CastCustomSpell(VEHICLE_SPELL_RIDE_HARDCODED, SPELLVALUE_BASE_POINT0, seat.Seat + 1, me, TRIGGERED_FULL_MASK);
+        }
+    }
+
+private:
+    // Replaces the join event's spline, which goes to the seat table's offset facing forward.
+    static void Reseat(Unit* passenger, Position const& offset)
+    {
+        passenger->m_movementInfo.transport.pos.Relocate(offset);
+
+        Movement::MoveSplineInit init(passenger);
+        init.DisableTransportPathTransformations();
+        init.MoveTo(offset.GetPositionX(), offset.GetPositionY(), offset.GetPositionZ(), false, true);
+        init.SetFacing(offset.GetOrientation());
+        init.SetTransportEnter();
+        init.Launch();
+    }
+
+    std::array<StagecoachSeat, N> const& _seats;
+    bool _boarded = false;
+};
+
+struct npc_gilneas_parked_stagecoach_harness : public npc_gilneas_parked_stagecoach<3>
+{
+    npc_gilneas_parked_stagecoach_harness(Creature* creature) : npc_gilneas_parked_stagecoach<3>(creature, StagecoachHarnessSeats) { }
+};
+
+struct npc_gilneas_parked_stagecoach_carriage : public npc_gilneas_parked_stagecoach<6>
+{
+    npc_gilneas_parked_stagecoach_carriage(Creature* creature) : npc_gilneas_parked_stagecoach<6>(creature, StagecoachCarriageSeats) { }
+};
+
+/*######
+## Queen Mia Greymane 36606
+######*/
+
+// Mia talks to the crowd in the manor hall every 45-58 s, about one time in three with a line
+// of reassurance. 2.8 s after To Greymane Manor is handed in to her she tells the player the
+// carriages are waiting, and her next word to the crowd comes a full interval after that.
+enum QueenMiaGreymane
+{
+    QUEST_TO_GREYMANE_MANOR         = 14465,
+
+    SAY_MIA_CARRIAGES_READY         = 0,
+    SAY_MIA_REASSURANCE             = 1
+};
+
+Milliseconds const MiaTalkIntervalMin       = Milliseconds(45000);
+Milliseconds const MiaTalkIntervalMax       = Milliseconds(58000);
+Milliseconds const MiaTurnInLineDelay       = Milliseconds(2800);
+uint32 const MiaReassuranceChance           = 36;
+
+struct npc_gilneas_queen_mia_greymane : public NullCreatureAI
+{
+    npc_gilneas_queen_mia_greymane(Creature* creature) : NullCreatureAI(creature)
+    {
+        ScheduleTalk(Milliseconds(urand(0, MiaTalkIntervalMax.count())));
+    }
+
+    void sQuestReward(Player* player, Quest const* quest, uint32 /*opt*/) override
+    {
+        if (quest->GetQuestId() != QUEST_TO_GREYMANE_MANOR)
+            return;
+
+        _scheduler.CancelAll();
+        ObjectGuid playerGuid = player->GetGUID();
+        _scheduler.Schedule(MiaTurnInLineDelay, [this, playerGuid](TaskContext /*context*/)
+        {
+            me->HandleEmoteCommand(EMOTE_ONESHOT_TALK);
+            Talk(SAY_MIA_CARRIAGES_READY, ObjectAccessor::GetPlayer(*me, playerGuid));
+            ScheduleTalk(Milliseconds(urand(MiaTalkIntervalMin.count(), MiaTalkIntervalMax.count())));
+        });
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+    }
+
+private:
+    void ScheduleTalk(Milliseconds delay)
+    {
+        _scheduler.Schedule(delay, [this](TaskContext /*context*/)
+        {
+            me->HandleEmoteCommand(EMOTE_ONESHOT_TALK);
+            if (roll_chance_i(MiaReassuranceChance))
+                Talk(SAY_MIA_REASSURANCE);
+            ScheduleTalk(Milliseconds(urand(MiaTalkIntervalMin.count(), MiaTalkIntervalMax.count())));
+        });
+    }
+
+    TaskScheduler _scheduler;
+};
+
 void AddSC_gilneas_c2()
 {
     RegisterCreatureAI(npc_duskhaven_villager_runner);
@@ -2996,4 +3357,9 @@ void AddSC_gilneas_c2()
     RegisterCreatureAI(npc_gilneas_grandma_wahl);
     RegisterCreatureAI(npc_gilneas_forsaken_castaway);
     RegisterCreatureAI(npc_gilneas_hayward_brother);
+    RegisterCreatureAI(npc_greymane_manor_villager);
+    RegisterCreatureAI(npc_gilneas_swift_mountain_horse);
+    RegisterCreatureAI(npc_gilneas_parked_stagecoach_harness);
+    RegisterCreatureAI(npc_gilneas_parked_stagecoach_carriage);
+    RegisterCreatureAI(npc_gilneas_queen_mia_greymane);
 }

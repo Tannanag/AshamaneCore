@@ -1052,6 +1052,7 @@ uint32 const CatapultLaunchDespawnMs    = 8300;
 Milliseconds const CatapultThrowDelay   = Milliseconds(1540);
 Seconds const CatapultRespawn           = Seconds(60);
 float const ShipDeckTriggerMatch        = 1.0f;
+float const CatapultInstantSeatSpeed    = 200.0f;
 // Used only when the cast carries no trajectory (a GM .cast): an ordinary throw.
 float const LaunchDefaultSpeedXY        = 59.0f;
 float const LaunchDefaultSpeedZ         = 11.0f;
@@ -1098,7 +1099,7 @@ struct npc_forsaken_catapult : public NullCreatureAI
     void PassengerBoarded(Unit* passenger, int8 seatId, bool apply) override
     {
         if (apply && seatId >= 0 && size_t(seatId) < CatapultSeatOffsets.size())
-            Reseat(passenger, CatapultSeatOffsets[seatId]);
+            Reseat(passenger, CatapultSeatOffsets[seatId], seatId == SEAT_CATAPULT_LAUNCH);
 
         if (passenger->GetTypeId() != TYPEID_PLAYER)
         {
@@ -1123,6 +1124,19 @@ struct npc_forsaken_catapult : public NullCreatureAI
         // launch the rider only moves from the driver's seat to the launch seat.
         if (!_launching || seatId == SEAT_CATAPULT_LAUNCH)
             SetManned(true);
+
+        // Leaving the driver's seat for the launch seat, the player moves themself again, and the
+        // root the join sent went out while they were moving the catapult, so their client would
+        // drop them into the base. Gravity off and the root again, now as their own.
+        if (_launching && seatId == SEAT_CATAPULT_DRIVER)
+        {
+            passenger->SetDisableGravity(true);
+            passenger->ClearUnitState(UNIT_STATE_ROOT);
+            passenger->SetControlled(true, UNIT_STATE_ROOT);
+        }
+        // Out of the launch seat, thrown or not: gravity back before the exit lifts the root.
+        else if (seatId == SEAT_CATAPULT_LAUNCH)
+            passenger->SetDisableGravity(false);
 
         // Vehicle::RemovePassenger puts the click flag back after every seat it frees.
         if (!_spent)
@@ -1202,8 +1216,9 @@ private:
     }
 
     // The join event has already launched the enter spline to the seat table's offset; this one
-    // replaces it, and the stored offset is what the server relocates the passenger by.
-    static void Reseat(Unit* passenger, Position const& offset)
+    // replaces it, and the stored offset is what the server relocates the passenger by. An
+    // instant one puts the passenger there at once instead of sliding them up from the base.
+    static void Reseat(Unit* passenger, Position const& offset, bool instant)
     {
         passenger->m_movementInfo.transport.pos.Relocate(offset.GetPositionX(), offset.GetPositionY(), offset.GetPositionZ(), 0.0f);
 
@@ -1212,6 +1227,8 @@ private:
         init.MoveTo(offset.GetPositionX(), offset.GetPositionY(), offset.GetPositionZ(), false, true);
         init.SetFacing(0.0f);
         init.SetTransportEnter();
+        if (instant)
+            init.SetVelocity(CatapultInstantSeatSpeed);
         init.Launch();
     }
 

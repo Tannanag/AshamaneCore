@@ -20,6 +20,7 @@
 #include "Containers.h"
 #include "CreatureTextMgr.h"
 #include "GameObjectAI.h"
+#include "Log.h"
 #include "Map.h"
 #include "MotionMaster.h"
 #include "MoveSpline.h"
@@ -2312,6 +2313,375 @@ class spell_gilneas_mountain_horse_dummy : public SpellScript
     }
 };
 
+/*######
+## Grandma's Cat 14401 - Chance 36459, Lucius the Cruel 36461, Grandma Wahl 36458
+######*/
+
+// Clicking Chance (the player casts 68743) brings Lucius the Cruel in a few yards off the cat:
+// he runs up, kneels and threatens the clicker, immune to players. 4.5 s after the click he turns
+// on the clicker, rooted where he stands (he shoots at anyone out of melee reach), and a second
+// Grandma Wahl with her rolling pin runs in from the west, takes her worgen form, attacks him
+// and casts Make Lucius Vulnerable. 1.2 s after he dies she steps back; 3.6 s later she runs off
+// south-west and vanishes on arrival. The cat goes 2.3 s after his death and is back 6 s later.
+// Chance cannot be clicked meanwhile, so one scene runs at a time; the clock lives on Chance, and
+// both summons are revealed only once they are set up, so their flags are in the create block.
+enum GrandmasCat
+{
+    NPC_LUCIUS_THE_CRUEL            = 36461,
+    NPC_GRANDMA_WAHL                = 36458,
+
+    SPELL_CHANCE_INTERACT_DUMMY     = 68743,
+    SPELL_MAKE_LUCIUS_VULNERABLE    = 69300,
+    SPELL_LUCIUS_SHOOT              = 41440,
+
+    SAY_LUCIUS_TAKING_THE_CAT       = 0,
+    SAY_GRANDMA_MY_KITTY            = 0,
+
+    DISPLAY_GRANDMA_WAHL_WORGEN     = 36852,
+
+    ACTION_LUCIUS_TURNS             = 1,
+    GUID_CAT_CLICKER                = 1,
+    GUID_CAT_LUCIUS                 = 2
+};
+
+Position const LuciusSummonPos          = { -2111.53f, 2329.95f, 7.39f, 0.220f };
+Position const LuciusCatPos             = { -2106.37f, 2331.11f, 7.28f };
+Position const GrandmaWahlSummonPos     = { -2098.37f, 2352.07f, 7.16f, 4.926f };
+Position const GrandmaWahlFightPos      = { -2106.13f, 2336.45f, 7.39f };
+Position const GrandmaWahlGonePos       = { -2122.44f, 2354.94f, 4.99f };
+float const GrandmaWahlBackFacing       = 4.3505f;
+
+Milliseconds const LuciusSayDelay       = Milliseconds(900);
+Milliseconds const LuciusTurnDelay      = Milliseconds(4500);
+Milliseconds const LuciusFailsafe       = Milliseconds(90000);
+uint32 const LuciusCorpseMs             = 39000;
+uint32 const LuciusShootMs              = 2000;
+Milliseconds const GrandmaYellDelay     = Milliseconds(200);
+Milliseconds const GrandmaVulnerableDelay = Milliseconds(1260);
+Milliseconds const GrandmaStepBackDelay = Milliseconds(1230);
+Milliseconds const GrandmaLeaveDelay    = Milliseconds(3590);
+Milliseconds const GrandmaFailsafe      = Milliseconds(90000);
+uint32 const GrandmaHealthFactor        = 10;
+int32 const GrandmaHitPct               = 12;
+Milliseconds const ChanceGoneDelay      = Milliseconds(2290);
+Seconds const ChanceRespawn             = Seconds(6);
+
+struct npc_gilneas_chance : public NullCreatureAI
+{
+    npc_gilneas_chance(Creature* creature) : NullCreatureAI(creature) { }
+
+    void SpellHit(Unit* caster, SpellInfo const* spell) override
+    {
+        if (spell->Id != SPELL_CHANCE_INTERACT_DUMMY || _busy || !caster->IsPlayer())
+            return;
+
+        TempSummon* lucius = me->SummonCreature(NPC_LUCIUS_THE_CRUEL, LuciusSummonPos, TEMPSUMMON_CORPSE_TIMED_DESPAWN, LuciusCorpseMs, 0, true);
+        if (!lucius)
+        {
+            TC_LOG_ERROR("scripts", "npc_gilneas_chance: Lucius the Cruel %u could not be summoned", NPC_LUCIUS_THE_CRUEL);
+            return;
+        }
+
+        _busy = true;
+        _luciusGuid = lucius->GetGUID();
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_IMMUNE_TO_PC);
+
+        ObjectGuid clicker = caster->GetGUID();
+        lucius->AI()->SetGUID(clicker, GUID_CAT_CLICKER);
+        lucius->SetVisibleBySummonerOnly(false);
+        lucius->UpdateObjectVisibility();
+
+        _scheduler.Schedule(LuciusTurnDelay, [this, clicker](TaskContext /*context*/)
+        {
+            Creature* lucius = ObjectAccessor::GetCreature(*me, _luciusGuid);
+            if (!lucius || !lucius->IsAlive())
+                return;
+
+            lucius->AI()->DoAction(ACTION_LUCIUS_TURNS);
+
+            TempSummon* grandma = me->SummonCreature(NPC_GRANDMA_WAHL, GrandmaWahlSummonPos, TEMPSUMMON_MANUAL_DESPAWN, 0, 0, true);
+            if (!grandma)
+            {
+                TC_LOG_ERROR("scripts", "npc_gilneas_chance: Grandma Wahl %u could not be summoned", NPC_GRANDMA_WAHL);
+                return;
+            }
+
+            grandma->AI()->SetGUID(_luciusGuid, GUID_CAT_LUCIUS);
+            grandma->SetVisibleBySummonerOnly(false);
+            grandma->UpdateObjectVisibility();
+        });
+    }
+
+    void SummonedCreatureDies(Creature* summon, Unit* /*killer*/) override
+    {
+        if (!_busy || summon->GetGUID() != _luciusGuid)
+            return;
+
+        _luciusDead = true;
+        _scheduler.Schedule(ChanceGoneDelay, [this](TaskContext /*context*/) { Leave(); });
+    }
+
+    // Lucius gone alive: nobody finished him, so the cat is simply back.
+    void SummonedCreatureDespawn(Creature* summon) override
+    {
+        if (_busy && !_luciusDead && summon->GetGUID() == _luciusGuid)
+            Leave();
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+    }
+
+private:
+    void Leave()
+    {
+        _scheduler.CancelAll();
+        _busy = false;
+        _luciusDead = false;
+        _luciusGuid.Clear();
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_IMMUNE_TO_PC);
+        me->DespawnOrUnsummon(0, ChanceRespawn);
+    }
+
+    TaskScheduler _scheduler;
+    ObjectGuid _luciusGuid;
+    bool _busy = false;
+    bool _luciusDead = false;
+};
+
+// Only ever the scene's summon. Chance the Cat goes to the clicker even when Grandma does all the
+// damage: the template needs no player damage, and her first blow makes the clicker the looter.
+struct npc_gilneas_lucius_the_cruel : public ScriptedAI
+{
+    npc_gilneas_lucius_the_cruel(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* /*summoner*/) override
+    {
+        me->SetReactState(REACT_PASSIVE);
+        me->SetNoCallAssistance(true);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC);
+        me->GetMotionMaster()->MovePoint(0, LuciusCatPos);
+
+        _scheduler.Schedule(LuciusSayDelay, [this](TaskContext /*context*/)
+        {
+            Talk(SAY_LUCIUS_TAKING_THE_CAT, ObjectAccessor::GetPlayer(*me, _clicker));
+        });
+        _scheduler.Schedule(LuciusFailsafe, [this](TaskContext /*context*/) { me->DespawnOrUnsummon(); });
+    }
+
+    void SetGUID(ObjectGuid guid, int32 id) override
+    {
+        if (id == GUID_CAT_CLICKER)
+            _clicker = guid;
+    }
+
+    void DoAction(int32 action) override
+    {
+        if (action != ACTION_LUCIUS_TURNS || _turned)
+            return;
+
+        _turned = true;
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC);
+        me->SetControlled(true, UNIT_STATE_ROOT);
+        me->SetReactState(REACT_AGGRESSIVE);
+        if (Player* player = ObjectAccessor::GetPlayer(*me, _clicker))
+            if (player->IsAlive() && me->IsValidAttackTarget(player))
+                AttackStart(player);
+    }
+
+    void DamageTaken(Unit* attacker, uint32& /*damage*/) override
+    {
+        if (!attacker || attacker->IsPlayer() || me->hasLootRecipient())
+            return;
+
+        if (Player* player = ObjectAccessor::GetPlayer(*me, _clicker))
+            me->SetLootRecipient(player);
+    }
+
+    // Rooted: with nobody to fight he stays where he is until Grandma comes for him.
+    void EnterEvadeMode(EvadeReason why) override
+    {
+        _EnterEvadeMode(why);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+
+        if (!UpdateVictim())
+            return;
+
+        Unit* victim = me->GetVictim();
+        if (me->IsWithinMeleeRange(victim))
+        {
+            DoMeleeAttackIfReady();
+            return;
+        }
+
+        if (_shootTimer > diff)
+        {
+            _shootTimer -= diff;
+            return;
+        }
+
+        _shootTimer = LuciusShootMs;
+        if (me->IsWithinLOSInMap(victim))
+            DoCast(victim, SPELL_LUCIUS_SHOOT);
+    }
+
+private:
+    TaskScheduler _scheduler;
+    ObjectGuid _clicker;
+    bool _turned = false;
+    uint32 _shootTimer = 0;
+};
+
+// The spawn at her house is the quest giver and never fights; the summon is the one who comes for
+// the cat. Her blows take 12 % of Lucius's health each, and nothing he does can kill her.
+struct npc_gilneas_grandma_wahl : public ScriptedAI
+{
+    npc_gilneas_grandma_wahl(Creature* creature) : ScriptedAI(creature), _scene(creature->IsSummon()) { }
+
+    void Reset() override
+    {
+        if (!_scene)
+            me->SetReactState(REACT_PASSIVE);
+    }
+
+    void IsSummonedBy(Unit* /*summoner*/) override
+    {
+        if (!_scene)
+            return;
+
+        me->SetUInt64Value(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_NONE);
+        me->SetReactState(REACT_PASSIVE);
+        me->SetNoCallAssistance(true);
+        me->GetMotionMaster()->MovePoint(POINT_ARRIVED, GrandmaWahlFightPos);
+        _scheduler.Schedule(GrandmaFailsafe, [this](TaskContext /*context*/) { me->DespawnOrUnsummon(); });
+    }
+
+    void SetGUID(ObjectGuid guid, int32 id) override
+    {
+        if (id == GUID_CAT_LUCIUS)
+            _lucius = guid;
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (!_scene || type != POINT_MOTION_TYPE)
+            return;
+
+        _scheduler.Schedule(Milliseconds(0), [this, id](TaskContext /*context*/)
+        {
+            switch (id)
+            {
+                case POINT_ARRIVED:     Engage(); break;
+                case POINT_STEPPED_BACK: me->SetFacingTo(GrandmaWahlBackFacing); break;
+                case POINT_GONE:        me->DespawnOrUnsummon(); break;
+                default: break;
+            }
+        });
+    }
+
+    void DamageDealt(Unit* victim, uint32& damage, DamageEffectType /*damageType*/) override
+    {
+        if (_scene && victim->GetGUID() == _lucius)
+            damage = uint32(victim->CountPctFromMaxHealth(GrandmaHitPct));
+    }
+
+    void DamageTaken(Unit* /*attacker*/, uint32& damage) override
+    {
+        if (damage >= me->GetHealth())
+            damage = me->GetHealth() - 1;
+    }
+
+    void EnterEvadeMode(EvadeReason why) override
+    {
+        if (!_scene)
+            ScriptedAI::EnterEvadeMode(why);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!_scene)
+            return;
+
+        _scheduler.Update(diff);
+
+        if (!_fighting)
+            return;
+
+        Creature* lucius = ObjectAccessor::GetCreature(*me, _lucius);
+        if (!lucius || !lucius->IsAlive())
+        {
+            _fighting = false;
+            _scheduler.Schedule(GrandmaStepBackDelay, [this](TaskContext /*context*/) { StepBack(); });
+            return;
+        }
+
+        if (me->GetVictim() != lucius)
+            AttackStart(lucius);
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    enum Points
+    {
+        POINT_ARRIVED       = 1,
+        POINT_STEPPED_BACK  = 2,
+        POINT_GONE          = 3
+    };
+
+    void Engage()
+    {
+        Creature* lucius = ObjectAccessor::GetCreature(*me, _lucius);
+        if (!lucius || !lucius->IsAlive())
+        {
+            StepBack();
+            return;
+        }
+
+        me->SetDisplayId(DISPLAY_GRANDMA_WAHL_WORGEN);
+        me->SetNativeDisplayId(DISPLAY_GRANDMA_WAHL_WORGEN);
+        me->SetMaxHealth(me->GetMaxHealth() * GrandmaHealthFactor);
+        me->SetFullHealth();
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+        me->SetReactState(REACT_AGGRESSIVE);
+        _fighting = true;
+        AttackStart(lucius);
+
+        _scheduler.Schedule(GrandmaYellDelay, [this](TaskContext /*context*/)
+        {
+            Talk(SAY_GRANDMA_MY_KITTY, ObjectAccessor::GetCreature(*me, _lucius));
+        });
+        _scheduler.Schedule(GrandmaVulnerableDelay, [this](TaskContext /*context*/)
+        {
+            DoCastSelf(SPELL_MAKE_LUCIUS_VULNERABLE, true);
+        });
+    }
+
+    void StepBack()
+    {
+        me->AttackStop();
+        me->CombatStop(true);
+        me->SetReactState(REACT_PASSIVE);
+        me->GetMotionMaster()->MovePoint(POINT_STEPPED_BACK, GrandmaWahlFightPos);
+
+        _scheduler.Schedule(GrandmaLeaveDelay, [this](TaskContext /*context*/)
+        {
+            me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+            me->GetMotionMaster()->MovePoint(POINT_GONE, GrandmaWahlGonePos);
+        });
+    }
+
+    bool const _scene;
+    TaskScheduler _scheduler;
+    ObjectGuid _lucius;
+    bool _fighting = false;
+};
+
 void AddSC_gilneas_c2()
 {
     RegisterCreatureAI(npc_duskhaven_villager_runner);
@@ -2343,4 +2713,7 @@ void AddSC_gilneas_c2()
     RegisterSpellScript(spell_gilneas_round_up_horse);
     RegisterSpellScript(spell_gilneas_rope_in_horse);
     RegisterSpellScript(spell_gilneas_mountain_horse_dummy);
+    RegisterCreatureAI(npc_gilneas_chance);
+    RegisterCreatureAI(npc_gilneas_lucius_the_cruel);
+    RegisterCreatureAI(npc_gilneas_grandma_wahl);
 }

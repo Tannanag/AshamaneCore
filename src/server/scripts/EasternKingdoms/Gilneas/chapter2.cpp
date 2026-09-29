@@ -2890,6 +2890,14 @@ struct npc_gilneas_hayward_brother : public ScriptedAI
 
     void MoveInLineOfSight(Unit* /*who*/) override { }
 
+    // Every AttackStop clears the flag, and a call would pull an idle brother onto a castaway
+    // he cannot reach from his spot.
+    void AttackStart(Unit* who) override
+    {
+        me->SetNoCallAssistance(true);
+        ScriptedAI::AttackStart(who);
+    }
+
     void EnterCombat(Unit* /*who*/) override
     {
         me->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_ONESHOT_NONE);

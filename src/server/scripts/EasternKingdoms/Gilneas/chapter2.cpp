@@ -2004,6 +2004,257 @@ class spell_gilneas_drowning_vehicle_exit : public SpellScript
     }
 };
 
+/*######
+## Quest 14416 - The Hungry Ettin
+######*/
+
+// The player rides a Mountain Horse (94654, the click) and from its bar ropes another one (68903
+// → 68908): the roped horse is gone and a Mountain Horse of the player's own takes its place,
+// on a rope to the player, and follows them at a gallop. Every 2.3-2.8 s the trigger by Lorna
+// Crowley pulses Mountain Horse Dummy (68916, 15 yd); the ridden horse and each roped one it
+// reaches casts Mountain Horse Credit on the player, the rider is put down, and 5 s later
+// the horses are gone. A ridden horse also vanishes 5 s after its rider gets off anywhere else.
+// The wild horses come back 5 minutes later.
+enum TheHungryEttin
+{
+    NPC_MOUNTAIN_HORSE              = 36540,
+    NPC_ROPED_MOUNTAIN_HORSE        = 36555,
+
+    SPELL_ROPE_IN_HORSE             = 68908,
+    SPELL_MOUNTAIN_HORSE_DUMMY      = 68916,
+    SPELL_MOUNTAIN_HORSE_CREDIT     = 68917,
+    SPELL_ROPE_CHANNEL              = 68940,
+    SPELL_EJECT_ALL_PASSENGERS      = 51254,
+    SPELL_VEHICLE_EXIT_DUMMY        = 56252,
+
+    ACTION_HORSE_BROUGHT_IN         = 1
+};
+
+Milliseconds const MountainHorseRiderLeftDespawn = Milliseconds(5200);
+Milliseconds const RopedHorseBroughtInDespawn    = Milliseconds(5500);
+uint32 const MountainHorseTriggerMinMs           = 2330;
+uint32 const MountainHorseTriggerMaxMs           = 2830;
+float const RopedHorseFollowDist                 = 4.0f;
+
+static Player* GetMountainHorseRider(Unit* horse)
+{
+    Vehicle* kit = horse->GetVehicleKit();
+    if (!kit)
+        return nullptr;
+
+    Unit* rider = kit->GetPassenger(0);
+    return rider ? rider->ToPlayer() : nullptr;
+}
+
+struct npc_gilneas_mountain_horse : public NullCreatureAI
+{
+    npc_gilneas_mountain_horse(Creature* creature) : NullCreatureAI(creature) { }
+
+    void PassengerBoarded(Unit* passenger, int8 /*seatId*/, bool apply) override
+    {
+        if (apply || passenger->GetTypeId() != TYPEID_PLAYER || _spent)
+            return;
+
+        // Vehicle::RemovePassenger puts the click flag back after every seat it frees.
+        _spent = true;
+        me->RemoveFlag64(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+        me->DespawnOrUnsummon(MountainHorseRiderLeftDespawn);
+    }
+
+    void DoAction(int32 action) override
+    {
+        if (action != ACTION_HORSE_BROUGHT_IN || _spent)
+            return;
+
+        Player* rider = GetMountainHorseRider(me);
+        if (!rider)
+            return;
+
+        // The credit goes to the charmer, so it comes before the rider is put down.
+        DoCastSelf(SPELL_MOUNTAIN_HORSE_CREDIT, true);
+        DoCast(rider, SPELL_VEHICLE_EXIT_DUMMY, true);
+        DoCastSelf(SPELL_EJECT_ALL_PASSENGERS, true);
+    }
+
+private:
+    bool _spent = false;
+};
+
+struct npc_gilneas_roped_mountain_horse : public ScriptedAI
+{
+    npc_gilneas_roped_mountain_horse(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        Player* player = summoner->ToPlayer();
+        if (!player)
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        _owner = player->GetGUID();
+        me->SetReactState(REACT_PASSIVE);
+        DoCast(player, SPELL_ROPE_CHANNEL, true);
+        me->GetMotionMaster()->MoveFollow(player, RopedHorseFollowDist, frand(float(M_PI) * 0.75f, float(M_PI) * 1.25f));
+    }
+
+    void DoAction(int32 action) override
+    {
+        if (action != ACTION_HORSE_BROUGHT_IN || _broughtIn)
+            return;
+
+        Player* player = ObjectAccessor::GetPlayer(*me, _owner);
+        if (!player)
+            return;
+
+        _broughtIn = true;
+        DoCastSelf(SPELL_EJECT_ALL_PASSENGERS, true);
+        DoCastSelf(SPELL_MOUNTAIN_HORSE_CREDIT, true);
+        player->RemoveAurasDueToSpell(SPELL_ROPE_CHANNEL, me->GetGUID());
+        me->GetMotionMaster()->Clear();
+        me->StopMoving();
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+        me->DespawnOrUnsummon(RopedHorseBroughtInDespawn);
+    }
+
+    uint32 GetData(uint32 /*type*/) const override
+    {
+        return _broughtIn ? 0 : 1;
+    }
+
+    void UpdateAI(uint32 /*diff*/) override
+    {
+        if (_broughtIn || _owner.IsEmpty())
+            return;
+
+        Player* player = ObjectAccessor::GetPlayer(*me, _owner);
+        if (!player || !player->IsAlive())
+            me->DespawnOrUnsummon();
+    }
+
+private:
+    ObjectGuid _owner;
+    bool _broughtIn = false;
+};
+
+// The Generic Trigger by Lorna Crowley (one spawn, named in creature.ScriptName).
+struct npc_gilneas_mountain_horse_trigger : public NullCreatureAI
+{
+    npc_gilneas_mountain_horse_trigger(Creature* creature) : NullCreatureAI(creature) { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_pulseTimer > diff)
+        {
+            _pulseTimer -= diff;
+            return;
+        }
+
+        _pulseTimer = urand(MountainHorseTriggerMinMs, MountainHorseTriggerMaxMs);
+        DoCastSelf(SPELL_MOUNTAIN_HORSE_DUMMY, true);
+    }
+
+private:
+    uint32 _pulseTimer = urand(0, MountainHorseTriggerMaxMs);
+};
+
+// 68903 Round Up Horse, from the ridden horse's bar: a wild Mountain Horse nobody sits on. The
+// horse is the caster; the rider ropes it in, as Rope in Horse makes the rider the new horse's owner.
+class spell_gilneas_round_up_horse : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_round_up_horse);
+
+    Player* GetRider() const
+    {
+        Unit* caster = GetCaster();
+        if (Player* player = caster->ToPlayer())
+            return player;
+        return GetMountainHorseRider(caster);
+    }
+
+    SpellCastResult CheckTarget()
+    {
+        Creature* horse = GetExplTargetUnit() ? GetExplTargetUnit()->ToCreature() : nullptr;
+        if (!horse || horse->GetEntry() != NPC_MOUNTAIN_HORSE || horse == GetCaster() || !horse->IsAlive()
+            || !horse->HasFlag64(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK) || (horse->GetVehicleKit() && horse->GetVehicleKit()->IsVehicleInUse()))
+            return SPELL_FAILED_BAD_TARGETS;
+
+        if (!GetRider())
+            return SPELL_FAILED_BAD_TARGETS;
+
+        return SPELL_CAST_OK;
+    }
+
+    void HandleTrigger(SpellEffIndex effIndex)
+    {
+        PreventHitDefaultEffect(effIndex);
+        if (Player* rider = GetRider())
+            rider->CastSpell(GetHitUnit(), SPELL_ROPE_IN_HORSE, true);
+    }
+
+    void Register() override
+    {
+        OnCheckCast += SpellCheckCastFn(spell_gilneas_round_up_horse::CheckTarget);
+        OnEffectHitTarget += SpellEffectFn(spell_gilneas_round_up_horse::HandleTrigger, EFFECT_0, SPELL_EFFECT_TRIGGER_SPELL);
+    }
+};
+
+// 68908 Rope in Horse: the wild horse goes (its own respawn timer); the summon takes its place.
+class spell_gilneas_rope_in_horse : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_rope_in_horse);
+
+    void HandleDummy(SpellEffIndex /*effIndex*/)
+    {
+        if (Creature* horse = GetHitCreature())
+            if (horse->GetEntry() == NPC_MOUNTAIN_HORSE)
+            {
+                horse->RemoveFlag64(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+                horse->DespawnOrUnsummon(1);
+            }
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_gilneas_rope_in_horse::HandleDummy, EFFECT_0, SPELL_EFFECT_DUMMY);
+    }
+};
+
+// 68916 Mountain Horse Dummy: only a ridden Mountain Horse and the roped ones still on their rope.
+class spell_gilneas_mountain_horse_dummy : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_mountain_horse_dummy);
+
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        targets.remove_if([](WorldObject* target)
+        {
+            Creature* horse = target->ToCreature();
+            if (!horse || !horse->IsAIEnabled)
+                return true;
+            if (horse->GetEntry() == NPC_MOUNTAIN_HORSE)
+                return !GetMountainHorseRider(horse);
+            if (horse->GetEntry() == NPC_ROPED_MOUNTAIN_HORSE)
+                return !horse->AI()->GetData(0);
+            return true;
+        });
+    }
+
+    void HandleDummy(SpellEffIndex /*effIndex*/)
+    {
+        if (Creature* horse = GetHitCreature())
+            horse->AI()->DoAction(ACTION_HORSE_BROUGHT_IN);
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_gilneas_mountain_horse_dummy::FilterTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ENTRY);
+        OnEffectHitTarget += SpellEffectFn(spell_gilneas_mountain_horse_dummy::HandleDummy, EFFECT_0, SPELL_EFFECT_DUMMY);
+    }
+};
+
 void AddSC_gilneas_c2()
 {
     RegisterCreatureAI(npc_duskhaven_villager_runner);
@@ -2029,4 +2280,10 @@ void AddSC_gilneas_c2()
     RegisterSpellScript(spell_gilneas_save_drowning_militia);
     RegisterSpellScript(spell_gilneas_drowning_militia_dummy);
     RegisterSpellScript(spell_gilneas_drowning_vehicle_exit);
+    RegisterCreatureAI(npc_gilneas_mountain_horse);
+    RegisterCreatureAI(npc_gilneas_roped_mountain_horse);
+    RegisterCreatureAI(npc_gilneas_mountain_horse_trigger);
+    RegisterSpellScript(spell_gilneas_round_up_horse);
+    RegisterSpellScript(spell_gilneas_rope_in_horse);
+    RegisterSpellScript(spell_gilneas_mountain_horse_dummy);
 }

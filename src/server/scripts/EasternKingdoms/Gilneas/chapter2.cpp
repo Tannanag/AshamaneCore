@@ -3469,7 +3469,7 @@ std::array<Position, 9> const ExodusRoadEnd =
 
 struct ExodusBoulder
 {
-    Position Thrower;   // the Ogre Ambusher standing nearest this spot throws it
+    Position Thrower;   // the Ogre Ambusher standing nearest this spot throws it, at Target
     Position Target;
     Milliseconds Delay;
 };
@@ -3524,6 +3524,32 @@ class spell_gilneas_exodus_summon_carriage : public SpellScript
     {
         OnCheckCast += SpellCheckCastFn(spell_gilneas_exodus_summon_carriage::CheckRider);
         OnEffectHit += SpellEffectFn(spell_gilneas_exodus_summon_carriage::SummonCoach, EFFECT_0, SPELL_EFFECT_SUMMON);
+    }
+};
+
+// 72768 - Throw Boulder
+// The spell lands where its caster's channel is, and the Ogre Ambushers never channel anything,
+// so the boulder would go nowhere: each ambusher throws at its own spot on the road instead.
+class spell_gilneas_exodus_throw_boulder : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_exodus_throw_boulder);
+
+    // After target selection, before the cast is sent.
+    void AimAtRoad()
+    {
+        Unit* caster = GetCaster();
+        ExodusBoulder const* nearest = nullptr;
+        for (ExodusBoulder const& boulder : ExodusBoulders)
+            if (!nearest || caster->GetExactDist2d(&boulder.Thrower) < caster->GetExactDist2d(&nearest->Thrower))
+                nearest = &boulder;
+
+        WorldLocation dest(caster->GetMapId(), nearest->Target);
+        SetExplTargetDest(dest);
+    }
+
+    void Register() override
+    {
+        OnCast += SpellCastFn(spell_gilneas_exodus_throw_boulder::AimAtRoad);
     }
 };
 
@@ -3734,11 +3760,10 @@ private:
                 return;
 
             ObjectGuid throwerGuid = thrower->GetGUID();
-            Position target = boulder.Target;
-            _scheduler.Schedule(boulder.Delay, [this, throwerGuid, target](TaskContext /*context*/)
+            _scheduler.Schedule(boulder.Delay, [this, throwerGuid](TaskContext /*context*/)
             {
                 if (Creature* ogre = ObjectAccessor::GetCreature(*me, throwerGuid))
-                    ogre->CastSpell(target.GetPositionX(), target.GetPositionY(), target.GetPositionZ(), SPELL_THROW_BOULDER, true);
+                    ogre->CastSpell(ogre, SPELL_THROW_BOULDER, true);
             });
         }
     }
@@ -3916,6 +3941,7 @@ void AddSC_gilneas_c2()
     RegisterCreatureAI(npc_gilneas_parked_stagecoach_harness);
     RegisterCreatureAI(npc_gilneas_parked_stagecoach_carriage);
     RegisterSpellScript(spell_gilneas_exodus_summon_carriage);
+    RegisterSpellScript(spell_gilneas_exodus_throw_boulder);
     RegisterCreatureAI(npc_gilneas_exodus_stagecoach_harness);
     RegisterCreatureAI(npc_gilneas_exodus_stagecoach_carriage);
     RegisterCreatureAI(npc_gilneas_queen_mia_greymane);

@@ -3343,6 +3343,7 @@ enum Exodus
 
     SPELL_EXODUS_RIDE_CARRIAGE      = 72764,
     SPELL_EXODUS_PHASE              = 74096,
+    SPELL_GILNEAS_PHASE_186         = 69484,
     SPELL_THROW_BOULDER             = 72768,
 
     SEAT_EXODUS_RIDER               = 0,
@@ -3355,8 +3356,9 @@ enum Exodus
     ACTION_EXODUS_RIDER_BOARDED     = 1,
     ACTION_EXODUS_RIDER_LEFT        = 2,
 
-    POINT_EXODUS_CRASH_SITE         = 1,
-    POINT_EXODUS_ROAD_END           = 2,
+    ROUTE_EXODUS_NONE               = 0,
+    ROUTE_EXODUS_CRASH_SITE         = 1,
+    ROUTE_EXODUS_ROAD_END           = 2,
 
     PHASE_GILNEAS_186               = 186,
     PHASE_EXODUS_RIDE               = 194
@@ -3581,24 +3583,26 @@ struct npc_gilneas_exodus_stagecoach_harness : public npc_gilneas_stagecoach<3>
         }
     }
 
-    void MovementInform(uint32 type, uint32 pointId) override
-    {
-        if (type != EFFECT_MOTION_TYPE || _dismissed)
-            return;
-
-        // Not from inside the spline's finalize.
-        if (pointId == POINT_EXODUS_CRASH_SITE)
-            _scheduler.Schedule(Milliseconds(0), [this](TaskContext /*context*/) { SetDownRider(); });
-        else if (pointId == POINT_EXODUS_ROAD_END)
-            _scheduler.Schedule(Milliseconds(0), [this](TaskContext /*context*/) { Dismiss(); });
-    }
-
     void UpdateAI(uint32 diff) override
     {
         npc_gilneas_stagecoach<3>::UpdateAI(diff);
         _scheduler.Update(diff);
 
-        if (!_departed || _arrived || _dismissed)
+        if (_dismissed || _route == ROUTE_EXODUS_NONE)
+            return;
+
+        if (me->movespline->Finalized())
+        {
+            uint8 route = _route;
+            _route = ROUTE_EXODUS_NONE;
+            if (route == ROUTE_EXODUS_CRASH_SITE)
+                SetDownRider();
+            else
+                Dismiss();
+            return;
+        }
+
+        if (_arrived)
             return;
 
         if (!_warned && me->GetExactDist2d(&ExodusWarningPoint) < ExodusPassRadius)
@@ -3683,10 +3687,27 @@ private:
 
     void Depart()
     {
-        _departed = true;
-        me->SetSpeed(MOVE_RUN, ExodusCoachSpeed);
-        std::vector<Position> route = BuildGroundRoute(me, ExodusRoute.data(), ExodusRoute.size());
-        me->GetMotionMaster()->MoveSmoothPath(POINT_EXODUS_CRASH_SITE, route.data(), route.size(), false, false);
+        Drive(ROUTE_EXODUS_CRASH_SITE, ExodusRoute.data(), ExodusRoute.size(), ExodusCoachSpeed);
+    }
+
+    // The road spans far more than a packed spline can carry (every point within about 256 yd of
+    // the spline's middle), and MoveSmoothPath packs ground paths, so the spline is sent
+    // uncompressed, and smooth, the only layout the uncompressed packet is written for; arrival is
+    // watched in UpdateAI. The node heights lie on the road, so the bridge over the ravine past the
+    // King's Gate is driven across, not dived under.
+    void Drive(uint8 route, Position const* nodes, size_t count, float speed)
+    {
+        std::vector<Position> path = BuildGroundRoute(me, nodes, count, true);
+        me->SetSpeed(MOVE_RUN, speed);
+
+        Movement::MoveSplineInit init(me);
+        for (Position const& point : path)
+            init.Path().emplace_back(point.GetPositionX(), point.GetPositionY(), point.GetPositionZ());
+        init.SetSmooth();
+        init.SetUncompressed();
+        init.SetVelocity(speed);
+        init.Launch();
+        _route = route;
     }
 
     void Warn()
@@ -3734,14 +3755,15 @@ private:
         Player* rider = GetRider();
         if (rider && carriage && rider->GetVehicleBase() == carriage)
         {
+            // 186 before the ride aura goes, which takes 194 with it: with no phase in between
+            // the coach would drop out of sight for an instant.
+            rider->AddAura(SPELL_GILNEAS_PHASE_186, rider);
             rider->ExitVehicle();
             rider->NearTeleportTo(ExodusRiderLanding.GetPositionX(), ExodusRiderLanding.GetPositionY(), ExodusRiderLanding.GetPositionZ(), ExodusRiderLanding.GetOrientation());
             rider->CastSpell(rider, SPELL_UPDATE_ZONE_AURAS_AND_PHASE, true);
         }
 
-        me->SetSpeed(MOVE_RUN, ExodusLeaveSpeed);
-        std::vector<Position> route = BuildGroundRoute(me, ExodusRoadEnd.data(), ExodusRoadEnd.size());
-        me->GetMotionMaster()->MoveSmoothPath(POINT_EXODUS_ROAD_END, route.data(), route.size(), false, false);
+        Drive(ROUTE_EXODUS_ROAD_END, ExodusRoadEnd.data(), ExodusRoadEnd.size(), ExodusLeaveSpeed);
     }
 
     void Dismiss()
@@ -3766,7 +3788,7 @@ private:
     TaskScheduler _scheduler;
     ObjectGuid _riderGuid;
     bool _riderBoarded = false;
-    bool _departed = false;
+    uint8 _route = ROUTE_EXODUS_NONE;
     bool _warned = false;
     bool _ambushed = false;
     bool _arrived = false;

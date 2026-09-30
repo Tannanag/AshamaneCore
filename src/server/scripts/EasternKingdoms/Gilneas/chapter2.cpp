@@ -3324,7 +3324,7 @@ struct npc_gilneas_parked_stagecoach_carriage : public npc_gilneas_stagecoach<6>
 ######*/
 
 // Clicking the parked stagecoach with Exodus in the log (Summon Carriage 72767) puts out a coach
-// of the player's own where the parked one stands: harness 43336 with its two horses, carriage
+// of the player's own beside them, facing their way: harness 43336 with its two horses, carriage
 // 43337 and the same six riders. It is in phase 194 only, so it is put together out of the
 // player's sight. Once the riders are in, the player takes seat 0 of the carriage (Ride Vehicle
 // 72764, after Phase 74096 so the carriage can be reached), which counts as "Carriage boarded";
@@ -3334,7 +3334,9 @@ struct npc_gilneas_parked_stagecoach_carriage : public npc_gilneas_stagecoach<6>
 // on the last stretch Lorna shouts a warning and the two Ogre Ambushers throw boulders onto the
 // road. Beside Liam the player is set down and is back in 186; the coach, put in 186 as well so
 // it can still be seen, drives on at 7 yd/s and is gone at the end of the road. A player who
-// leaves early (logging out) loses the coach at once.
+// leaves early (logging out) loses the coach at once. Setting off, the harness updates the
+// rider's zone auras (89180); at the crash site it pings the carriage (81368), the carriage puts
+// its first-seat passenger off (77946) and updates the rider's auras and phases (93862).
 enum Exodus
 {
     NPC_EXODUS_HARNESS              = 43336,
@@ -3345,6 +3347,9 @@ enum Exodus
     SPELL_EXODUS_PHASE              = 74096,
     SPELL_GILNEAS_PHASE_186         = 69484,
     SPELL_THROW_BOULDER             = 72768,
+    SPELL_UPDATE_ZONE_AURAS_CREATOR = 89180,
+    SPELL_PING_CARRIAGE             = 81368,
+    SPELL_EJECT_PASSENGER_1         = 77946,
 
     SEAT_EXODUS_RIDER               = 0,
     SEAT_EXODUS_CARRIAGE            = 2,
@@ -3375,8 +3380,6 @@ float const ExodusLeaveSpeed                = 7.0f;
 float const ExodusPassRadius                = 4.0f;
 float const ExodusAmbusherSearch            = 100.0f;
 
-// Where the parked coach stands, so that the player's coach simply takes its place.
-Position const ExodusCoachStart             = { -1670.69f, 2530.55f, 97.8546f, 4.38078f };
 Position const ExodusRiderLanding           = { -2216.0361f, 1816.3713f, 12.163871f, 3.4595966f };
 Position const ExodusWarningPoint           = { -2046.99f, 1909.69f, 80.55f };
 Position const ExodusAmbushPoint            = { -2085.9092f, 1891.0759f, 59.734818f };
@@ -3508,8 +3511,11 @@ class spell_gilneas_exodus_summon_carriage : public SpellScript
         if (!player)
             return;
 
-        // No summoner, so the coach starts in no phase and no client is sent it before it is in 194.
-        TempSummon* harness = player->GetMap()->SummonCreature(NPC_EXODUS_HARNESS, ExodusCoachStart, nullptr, ExodusCoachLifetimeMs, nullptr);
+        // Beside the player and facing their way, where the spell puts it. No summoner, so the coach
+        // starts in no phase and no client is sent it before it is in 194.
+        WorldLocation const* dest = GetHitDest();
+        Position const start = dest ? Position(*dest) : player->GetPosition();
+        TempSummon* harness = player->GetMap()->SummonCreature(NPC_EXODUS_HARNESS, start, nullptr, ExodusCoachLifetimeMs, nullptr);
         if (!harness)
             return;
 
@@ -3550,6 +3556,44 @@ class spell_gilneas_exodus_throw_boulder : public SpellScript
     void Register() override
     {
         OnCast += SpellCastFn(spell_gilneas_exodus_throw_boulder::AimAtRoad);
+    }
+};
+
+// 89180 - Update Zone Auras DEMON CREATOR
+// Cast at the rider as the coach sets off. It goes to the caster's summoner, and the coach is put
+// out with none (see above), so it goes to the one who created it.
+class spell_gilneas_exodus_update_zone_auras : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_exodus_update_zone_auras);
+
+    void TargetCreator(WorldObject*& target)
+    {
+        if (!target)
+            target = ObjectAccessor::GetUnit(*GetCaster(), GetCaster()->GetCreatorGUID());
+    }
+
+    void Register() override
+    {
+        OnObjectTargetSelect += SpellObjectTargetSelectFn(spell_gilneas_exodus_update_zone_auras::TargetCreator, EFFECT_0, TARGET_UNIT_SUMMONER);
+    }
+};
+
+// 77946 - Eject Passenger 1
+// Cast by the carriage on itself at the crash site: whoever sits in its first seat gets off.
+class spell_gilneas_exodus_eject_passenger : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_exodus_eject_passenger);
+
+    void Eject(SpellEffIndex /*effIndex*/)
+    {
+        if (Vehicle* vehicle = GetHitUnit()->GetVehicleKit())
+            if (Unit* passenger = vehicle->GetPassenger(0))
+                passenger->ExitVehicle();
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_gilneas_exodus_eject_passenger::Eject, EFFECT_0, SPELL_EFFECT_SCRIPT_EFFECT);
     }
 };
 
@@ -3714,6 +3758,7 @@ private:
     void Depart()
     {
         Drive(ROUTE_EXODUS_CRASH_SITE, ExodusRoute.data(), ExodusRoute.size(), ExodusCoachSpeed);
+        me->CastSpell(nullptr, SPELL_UPDATE_ZONE_AURAS_CREATOR, true);
     }
 
     // The road spans far more than a packed spline can carry (every point within about 256 yd of
@@ -3778,14 +3823,17 @@ private:
 
         Creature* carriage = GetCarriage();
         Player* rider = GetRider();
+        if (carriage)
+            me->CastSpell(nullptr, SPELL_PING_CARRIAGE, true);
         if (rider && carriage && rider->GetVehicleBase() == carriage)
         {
             // 186 before the ride aura goes, which takes 194 with it: with no phase in between
             // the coach would drop out of sight for an instant.
             rider->AddAura(SPELL_GILNEAS_PHASE_186, rider);
-            rider->ExitVehicle();
+            carriage->CastSpell(carriage, SPELL_EJECT_PASSENGER_1, true);
+            // The eject leaves the rider at the carriage (ExitVehicle ignores an exit point here).
             rider->NearTeleportTo(ExodusRiderLanding.GetPositionX(), ExodusRiderLanding.GetPositionY(), ExodusRiderLanding.GetPositionZ(), ExodusRiderLanding.GetOrientation());
-            rider->CastSpell(rider, SPELL_UPDATE_ZONE_AURAS_AND_PHASE, true);
+            carriage->CastSpell(rider, SPELL_UPDATE_ZONE_AURAS_AND_PHASE, true);
         }
 
         Drive(ROUTE_EXODUS_ROAD_END, ExodusRoadEnd.data(), ExodusRoadEnd.size(), ExodusLeaveSpeed);
@@ -3942,6 +3990,8 @@ void AddSC_gilneas_c2()
     RegisterCreatureAI(npc_gilneas_parked_stagecoach_carriage);
     RegisterSpellScript(spell_gilneas_exodus_summon_carriage);
     RegisterSpellScript(spell_gilneas_exodus_throw_boulder);
+    RegisterSpellScript(spell_gilneas_exodus_update_zone_auras);
+    RegisterSpellScript(spell_gilneas_exodus_eject_passenger);
     RegisterCreatureAI(npc_gilneas_exodus_stagecoach_harness);
     RegisterCreatureAI(npc_gilneas_exodus_stagecoach_carriage);
     RegisterCreatureAI(npc_gilneas_queen_mia_greymane);

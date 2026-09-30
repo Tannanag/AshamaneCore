@@ -2998,12 +2998,13 @@ struct npc_gilneas_hayward_brother : public ScriptedAI
 
 // Taking the quest from Gwen Armstead puts the player on a Swift Mountain Horse (69256 -> 69255,
 // ridden with Carriage Ride 69254, which adds phase 184). 1.6 s later the horse runs at 13 yd/s
-// out through Duskhaven's north gate and up the hill road to Greymane Manor, 30 s in all, sets
-// the rider down inside the manor gate and is gone 4.5 s later. A rider who gets off on the way
-// is left where they are.
+// out of Duskhaven, leaping its closed north gate, north up the hill road and over the bridge,
+// leaps the manor gate, sets the rider down inside it and is gone 4.5 s later. 30 s in all. A
+// rider who gets off on the way is left where they are.
 enum ToGreymaneManorRide
 {
-    POINT_MANOR_GATE                    = 1,
+    POINT_HORSE_RUN                     = 1,
+    POINT_HORSE_LEAP                    = 2,
 
     SPELL_UPDATE_ZONE_AURAS_AND_PHASE   = 93862
 };
@@ -3014,6 +3015,11 @@ float const SwiftMountainHorseSpeed         = 13.0f;
 float const GroundRouteStep                 = 6.0f;
 // A floor lying on the ground (a road, a threshold) counts; anything higher is a roof or a tree.
 float const GroundRouteFloorAbove           = 3.0f;
+// A route whose node heights already lie on the road is probed from its own line instead, so a
+// bridge over a ravine is found and the ravine floor is not.
+float const RoadLineStep                    = 4.0f;
+float const RoadLineProbeAbove              = 2.0f;
+float const RoadLineProbeDepth              = 10.0f;
 
 float GroundRouteZ(Unit const* mover, float x, float y, float fallback)
 {
@@ -3026,27 +3032,34 @@ float GroundRouteZ(Unit const* mover, float x, float y, float fallback)
     return floor > ground ? floor : ground;
 }
 
-// A road cut into steps no longer than GroundRouteStep, each on the ground or on a floor just
-// above it: pathfinding is off, and a spline between the corners alone would cut through the
-// hillside. nodes[0] stands for the mover's own position and is not used; heights are only a
-// fallback.
-std::vector<Position> BuildGroundRoute(Unit const* mover, Position const* nodes, size_t count)
+float RoadLineZ(Unit const* mover, float x, float y, float lineZ)
+{
+    float z = mover->GetMap()->GetStaticHeight(mover->GetPhaseShift(), x, y, lineZ + RoadLineProbeAbove, true, RoadLineProbeDepth);
+    return z > INVALID_HEIGHT ? z : lineZ;
+}
+
+// A road cut into short steps, each on the ground or on a floor: pathfinding is off, and a spline
+// between the corners alone would cut through the hillside. nodes[0] stands for the mover's own
+// position and is not used. Heights are only a fallback, unless onNodeLine says the nodes lie on
+// the road.
+std::vector<Position> BuildGroundRoute(Unit const* mover, Position const* nodes, size_t count, bool onNodeLine = false)
 {
     std::vector<Position> route;
     route.push_back(mover->GetPosition());
 
+    float const stepLength = onNodeLine ? RoadLineStep : GroundRouteStep;
     Position from = mover->GetPosition();
     for (size_t i = 1; i < count; ++i)
     {
         Position const& to = nodes[i];
-        uint32 steps = std::max<uint32>(1, uint32(std::ceil(from.GetExactDist2d(&to) / GroundRouteStep)));
+        uint32 steps = std::max<uint32>(1, uint32(std::ceil(from.GetExactDist2d(&to) / stepLength)));
         for (uint32 step = 1; step <= steps; ++step)
         {
             float t = float(step) / float(steps);
             float x = from.GetPositionX() + (to.GetPositionX() - from.GetPositionX()) * t;
             float y = from.GetPositionY() + (to.GetPositionY() - from.GetPositionY()) * t;
             float z = from.GetPositionZ() + (to.GetPositionZ() - from.GetPositionZ()) * t;
-            route.emplace_back(x, y, GroundRouteZ(mover, x, y, z));
+            route.emplace_back(x, y, onNodeLine ? RoadLineZ(mover, x, y, z) : GroundRouteZ(mover, x, y, z));
         }
         from = to;
     }
@@ -3054,30 +3067,49 @@ std::vector<Position> BuildGroundRoute(Unit const* mover, Position const* nodes,
     return route;
 }
 
-// Node 0 is replaced by wherever the horse stands. Heights are only a fallback; each point is
-// put on the ground when the route is built.
-std::array<Position, 20> const SwiftMountainHorseRoute =
+// Three runs; each of the first two ends where the horse takes off over a gate (196399, then
+// 196401, ~5.2 and ~5.7 yd high) and the next begins where it lands. A run's node 0 is replaced by
+// wherever the horse stands.
+std::array<Position, 5> const SwiftMountainHorseToNorthGate =
 { {
     { -1904.04f, 2255.25f, 42.41f },
-    { -1833.01f, 2321.72f, 38.02f },
-    { -1817.84f, 2333.37f, 36.34f },
-    { -1801.99f, 2345.57f, 42.00f },
-    { -1736.91f, 2358.28f, 64.59f },
-    { -1732.16f, 2373.78f, 61.34f },
-    { -1724.66f, 2392.78f, 61.59f },
-    { -1714.41f, 2407.03f, 65.34f },
-    { -1703.16f, 2422.78f, 72.84f },
-    { -1698.91f, 2429.28f, 75.84f },
-    { -1699.16f, 2441.28f, 79.34f },
-    { -1700.41f, 2452.03f, 82.09f },
-    { -1702.66f, 2460.53f, 83.59f },
-    { -1704.41f, 2473.53f, 87.09f },
-    { -1701.16f, 2480.03f, 89.84f },
-    { -1698.16f, 2486.78f, 92.59f },
-    { -1693.66f, 2493.03f, 94.84f },
-    { -1686.16f, 2502.53f, 97.59f },
-    { -1678.84f, 2511.73f, 97.94f },
-    { -1672.35f, 2517.43f, 97.94f }
+    { -1889.53f, 2261.99f, 42.46f },
+    { -1856.53f, 2298.99f, 42.46f },
+    { -1836.46f, 2318.37f, 38.64f },
+    { -1825.73f, 2326.44f, 38.32f }
+} };
+
+std::array<Position, 8> const SwiftMountainHorseToManorGate =
+{ {
+    { -1808.95f, 2339.06f, 37.83f },
+    { -1789.19f, 2353.92f, 37.24f },
+    { -1782.69f, 2382.67f, 43.49f },
+    { -1778.94f, 2422.92f, 55.74f },
+    { -1758.44f, 2461.67f, 67.99f },
+    { -1711.19f, 2466.42f, 82.99f },
+    { -1692.50f, 2494.37f, 95.12f },
+    { -1688.95f, 2498.47f, 95.81f }
+} };
+
+std::array<Position, 2> const SwiftMountainHorseIntoManor =
+{ {
+    { -1673.79f, 2515.77f, 97.96f },
+    { -1669.87f, 2520.10f, 97.90f }
+} };
+
+struct SwiftMountainHorseRun
+{
+    Position const* Route;
+    size_t Count;
+    uint32 LeapMs; // over the gate onto the next run's node 0; 0 on the last run
+};
+
+// Each leap keeps 13 yd/s along the ground and clears its gate by ~1.2 yd.
+std::array<SwiftMountainHorseRun, 3> const SwiftMountainHorseRuns =
+{ {
+    { SwiftMountainHorseToNorthGate.data(), SwiftMountainHorseToNorthGate.size(), 1618 },
+    { SwiftMountainHorseToManorGate.data(), SwiftMountainHorseToManorGate.size(), 1772 },
+    { SwiftMountainHorseIntoManor.data(),   SwiftMountainHorseIntoManor.size(),   0 }
 } };
 
 struct npc_gilneas_swift_mountain_horse : public NullCreatureAI
@@ -3101,8 +3133,7 @@ struct npc_gilneas_swift_mountain_horse : public NullCreatureAI
             {
                 me->SetControlled(false, UNIT_STATE_ROOT);
                 me->SetSpeed(MOVE_RUN, SwiftMountainHorseSpeed);
-                std::vector<Position> route = BuildGroundRoute(me, SwiftMountainHorseRoute.data(), SwiftMountainHorseRoute.size());
-                me->GetMotionMaster()->MoveSmoothPath(POINT_MANOR_GATE, route.data(), route.size(), false, false);
+                Run(0);
             });
             return;
         }
@@ -3111,36 +3142,63 @@ struct npc_gilneas_swift_mountain_horse : public NullCreatureAI
             return;
 
         _done = true;
+        _moving = false;
         _scheduler.CancelAll();
         me->StopMoving();
         me->DespawnOrUnsummon(SwiftMountainHorseGoneMs);
     }
 
-    void MovementInform(uint32 type, uint32 pointId) override
-    {
-        if (type != EFFECT_MOTION_TYPE || pointId != POINT_MANOR_GATE || _done)
-            return;
-
-        // Not from inside the spline's finalize.
-        _scheduler.Schedule(Milliseconds(0), [this](TaskContext /*context*/)
-        {
-            _done = true;
-            Player* rider = ObjectAccessor::GetPlayer(*me, _riderGuid);
-            DoCastSelf(SPELL_EJECT_ALL_PASSENGERS, true);
-            if (rider)
-                me->CastSpell(rider, SPELL_UPDATE_ZONE_AURAS_AND_PHASE, true);
-            me->DespawnOrUnsummon(SwiftMountainHorseGoneMs);
-        });
-    }
-
     void UpdateAI(uint32 diff) override
     {
         _scheduler.Update(diff);
+
+        // The next move goes out only once the last has left both slots.
+        if (!_moving || _done || !me->movespline->Finalized() || me->GetMotionMaster()->GetMotionSlot(MOTION_SLOT_CONTROLLED))
+            return;
+
+        if (_leaping)
+        {
+            _leaping = false;
+            Run(_run + 1);
+            return;
+        }
+
+        SwiftMountainHorseRun const& run = SwiftMountainHorseRuns[_run];
+        if (run.LeapMs)
+        {
+            // The core times the arc from its length at speedXY and makes it speedZ^2 / 2g high.
+            Position const& node = SwiftMountainHorseRuns[_run + 1].Route[0];
+            Position landing(node.GetPositionX(), node.GetPositionY(), RoadLineZ(me, node.GetPositionX(), node.GetPositionY(), node.GetPositionZ()));
+            float seconds = run.LeapMs / float(IN_MILLISECONDS);
+            _leaping = true;
+            me->GetMotionMaster()->MoveJump(landing, me->GetExactDist(&landing) / seconds, Movement::gravity * seconds / 2.0f, POINT_HORSE_LEAP);
+            return;
+        }
+
+        _done = true;
+        _moving = false;
+        Player* rider = ObjectAccessor::GetPlayer(*me, _riderGuid);
+        DoCastSelf(SPELL_EJECT_ALL_PASSENGERS, true);
+        if (rider)
+            me->CastSpell(rider, SPELL_UPDATE_ZONE_AURAS_AND_PHASE, true);
+        me->DespawnOrUnsummon(SwiftMountainHorseGoneMs);
     }
 
 private:
+    void Run(size_t index)
+    {
+        _run = index;
+        _moving = true;
+        SwiftMountainHorseRun const& run = SwiftMountainHorseRuns[index];
+        std::vector<Position> route = BuildGroundRoute(me, run.Route, run.Count, true);
+        me->GetMotionMaster()->MoveSmoothPath(POINT_HORSE_RUN, route.data(), route.size(), false, false);
+    }
+
     TaskScheduler _scheduler;
     ObjectGuid _riderGuid;
+    size_t _run = 0;
+    bool _moving = false;
+    bool _leaping = false;
     bool _done = false;
 };
 

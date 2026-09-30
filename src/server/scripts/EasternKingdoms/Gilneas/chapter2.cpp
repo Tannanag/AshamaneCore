@@ -3011,9 +3011,48 @@ enum ToGreymaneManorRide
 Milliseconds const SwiftMountainHorseDepart = Milliseconds(1600);
 uint32 const SwiftMountainHorseGoneMs       = 4500;
 float const SwiftMountainHorseSpeed         = 13.0f;
-float const SwiftMountainHorseStep          = 6.0f;
+float const GroundRouteStep                 = 6.0f;
 // A floor lying on the ground (a road, a threshold) counts; anything higher is a roof or a tree.
-float const SwiftMountainHorseFloorAbove    = 3.0f;
+float const GroundRouteFloorAbove           = 3.0f;
+
+float GroundRouteZ(Unit const* mover, float x, float y, float fallback)
+{
+    Map const* map = mover->GetMap();
+    float ground = map->GetStaticHeight(mover->GetPhaseShift(), x, y, MAX_HEIGHT, false);
+    if (ground <= INVALID_HEIGHT)
+        return fallback;
+
+    float floor = map->GetStaticHeight(mover->GetPhaseShift(), x, y, ground + GroundRouteFloorAbove, true, GroundRouteFloorAbove + 1.0f);
+    return floor > ground ? floor : ground;
+}
+
+// A road cut into steps no longer than GroundRouteStep, each on the ground or on a floor just
+// above it: pathfinding is off, and a spline between the corners alone would cut through the
+// hillside. nodes[0] stands for the mover's own position and is not used; heights are only a
+// fallback.
+std::vector<Position> BuildGroundRoute(Unit const* mover, Position const* nodes, size_t count)
+{
+    std::vector<Position> route;
+    route.push_back(mover->GetPosition());
+
+    Position from = mover->GetPosition();
+    for (size_t i = 1; i < count; ++i)
+    {
+        Position const& to = nodes[i];
+        uint32 steps = std::max<uint32>(1, uint32(std::ceil(from.GetExactDist2d(&to) / GroundRouteStep)));
+        for (uint32 step = 1; step <= steps; ++step)
+        {
+            float t = float(step) / float(steps);
+            float x = from.GetPositionX() + (to.GetPositionX() - from.GetPositionX()) * t;
+            float y = from.GetPositionY() + (to.GetPositionY() - from.GetPositionY()) * t;
+            float z = from.GetPositionZ() + (to.GetPositionZ() - from.GetPositionZ()) * t;
+            route.emplace_back(x, y, GroundRouteZ(mover, x, y, z));
+        }
+        from = to;
+    }
+
+    return route;
+}
 
 // Node 0 is replaced by wherever the horse stands. Heights are only a fallback; each point is
 // put on the ground when the route is built.
@@ -3062,7 +3101,7 @@ struct npc_gilneas_swift_mountain_horse : public NullCreatureAI
             {
                 me->SetControlled(false, UNIT_STATE_ROOT);
                 me->SetSpeed(MOVE_RUN, SwiftMountainHorseSpeed);
-                std::vector<Position> route = BuildRoute();
+                std::vector<Position> route = BuildGroundRoute(me, SwiftMountainHorseRoute.data(), SwiftMountainHorseRoute.size());
                 me->GetMotionMaster()->MoveSmoothPath(POINT_MANOR_GATE, route.data(), route.size(), false, false);
             });
             return;
@@ -3100,44 +3139,6 @@ struct npc_gilneas_swift_mountain_horse : public NullCreatureAI
     }
 
 private:
-    // The road cut into steps no longer than SwiftMountainHorseStep, each on the ground or on a
-    // floor just above it: pathfinding is off, and a spline between the corners alone would cut
-    // through the hillside.
-    std::vector<Position> BuildRoute() const
-    {
-        std::vector<Position> route;
-        route.push_back(me->GetPosition());
-
-        Position from = me->GetPosition();
-        for (size_t i = 1; i < SwiftMountainHorseRoute.size(); ++i)
-        {
-            Position const& to = SwiftMountainHorseRoute[i];
-            uint32 steps = std::max<uint32>(1, uint32(std::ceil(from.GetExactDist2d(&to) / SwiftMountainHorseStep)));
-            for (uint32 step = 1; step <= steps; ++step)
-            {
-                float t = float(step) / float(steps);
-                float x = from.GetPositionX() + (to.GetPositionX() - from.GetPositionX()) * t;
-                float y = from.GetPositionY() + (to.GetPositionY() - from.GetPositionY()) * t;
-                float z = from.GetPositionZ() + (to.GetPositionZ() - from.GetPositionZ()) * t;
-                route.emplace_back(x, y, GroundZ(x, y, z));
-            }
-            from = to;
-        }
-
-        return route;
-    }
-
-    float GroundZ(float x, float y, float fallback) const
-    {
-        Map const* map = me->GetMap();
-        float ground = map->GetStaticHeight(me->GetPhaseShift(), x, y, MAX_HEIGHT, false);
-        if (ground <= INVALID_HEIGHT)
-            return fallback;
-
-        float floor = map->GetStaticHeight(me->GetPhaseShift(), x, y, ground + SwiftMountainHorseFloorAbove, true, SwiftMountainHorseFloorAbove + 1.0f);
-        return floor > ground ? floor : ground;
-    }
-
     TaskScheduler _scheduler;
     ObjectGuid _riderGuid;
     bool _done = false;
@@ -3152,7 +3153,8 @@ private:
 // Aranas and a watchman, with Lorna Crowley and a second watchman up on the roof. The roof
 // watchman is only there while the player rides up to the manor (phase 184). Each vehicle puts
 // out and seats its own passengers; the seat table has the horses inside the harness and faces
-// everyone forward, so each is placed again where it belongs.
+// everyone forward, so each is placed again where it belongs. The Exodus coach below is put
+// together the same way.
 enum GreymaneManorStagecoach
 {
     NPC_STAGECOACH_HORSE        = 43338,
@@ -3192,9 +3194,9 @@ std::array<StagecoachSeat, 6> const StagecoachCarriageSeats =
 } };
 
 template<size_t N>
-struct npc_gilneas_parked_stagecoach : public NullCreatureAI
+struct npc_gilneas_stagecoach : public NullCreatureAI
 {
-    npc_gilneas_parked_stagecoach(Creature* creature, std::array<StagecoachSeat, N> const& seats) : NullCreatureAI(creature), _seats(seats) { }
+    npc_gilneas_stagecoach(Creature* creature, std::array<StagecoachSeat, N> const& seats) : NullCreatureAI(creature), _seats(seats) { }
 
     void PassengerBoarded(Unit* passenger, int8 seatId, bool apply) override
     {
@@ -3222,7 +3224,7 @@ struct npc_gilneas_parked_stagecoach : public NullCreatureAI
 
             // Gone with the vehicle, as a vehicle_template_accessory would be.
             passenger->AddUnitTypeMask(UNIT_MASK_ACCESSORY);
-            if (seat.Entry == NPC_COACH_ROOF_WATCHMAN)
+            if (seat.Entry == NPC_COACH_ROOF_WATCHMAN && me->GetEntry() == NPC_STAGECOACH_CARRIAGE)
             {
                 PhasingHandler::ResetPhaseShift(passenger);
                 PhasingHandler::AddPhase(passenger, PHASE_CARRIAGE_RIDE, true);
@@ -3249,14 +3251,486 @@ private:
     bool _boarded = false;
 };
 
-struct npc_gilneas_parked_stagecoach_harness : public npc_gilneas_parked_stagecoach<3>
+struct npc_gilneas_parked_stagecoach_harness : public npc_gilneas_stagecoach<3>
 {
-    npc_gilneas_parked_stagecoach_harness(Creature* creature) : npc_gilneas_parked_stagecoach<3>(creature, StagecoachHarnessSeats) { }
+    npc_gilneas_parked_stagecoach_harness(Creature* creature) : npc_gilneas_stagecoach<3>(creature, StagecoachHarnessSeats) { }
 };
 
-struct npc_gilneas_parked_stagecoach_carriage : public npc_gilneas_parked_stagecoach<6>
+struct npc_gilneas_parked_stagecoach_carriage : public npc_gilneas_stagecoach<6>
 {
-    npc_gilneas_parked_stagecoach_carriage(Creature* creature) : npc_gilneas_parked_stagecoach<6>(creature, StagecoachCarriageSeats) { }
+    npc_gilneas_parked_stagecoach_carriage(Creature* creature) : npc_gilneas_stagecoach<6>(creature, StagecoachCarriageSeats) { }
+};
+
+/*######
+## Quest 24438 - Exodus
+######*/
+
+// Clicking the parked stagecoach with Exodus in the log (Summon Carriage 72767) puts out a coach
+// of the player's own where the parked one stands: harness 43336 with its two horses, carriage
+// 43337 and the same six riders. It is in phase 194 only, so it is put together out of the
+// player's sight. Once the riders are in, the player takes seat 0 of the carriage (Ride Vehicle
+// 72764, after Phase 74096 so the carriage can be reached), which counts as "Carriage boarded";
+// the ride aura keeps 194 on the player and 186 off, whatever area they cross (spell_area), so
+// the parked coach and the manor are gone and only this coach is left. 2.1 s later the coach runs
+// at 14 yd/s down the hill road, through the King's Gate and west to the Stagecoach Crash Site;
+// on the last stretch Lorna shouts a warning and the two Ogre Ambushers throw boulders onto the
+// road. Beside Liam the player is set down and is back in 186; the coach, put in 186 as well so
+// it can still be seen, drives on at 7 yd/s and is gone at the end of the road. A player who
+// leaves early (logging out) loses the coach at once.
+enum Exodus
+{
+    NPC_EXODUS_HARNESS              = 43336,
+    NPC_EXODUS_CARRIAGE             = 43337,
+    NPC_OGRE_AMBUSHER               = 38762,
+
+    SPELL_EXODUS_RIDE_CARRIAGE      = 72764,
+    SPELL_EXODUS_PHASE              = 74096,
+    SPELL_THROW_BOULDER             = 72768,
+
+    SEAT_EXODUS_RIDER               = 0,
+    SEAT_EXODUS_CARRIAGE            = 2,
+    SEAT_EXODUS_LORNA               = 6,
+
+    SAY_LORNA_UNDER_ATTACK          = 0,
+
+    DATA_EXODUS_RIDER               = 1,
+    ACTION_EXODUS_RIDER_BOARDED     = 1,
+    ACTION_EXODUS_RIDER_LEFT        = 2,
+
+    POINT_EXODUS_CRASH_SITE         = 1,
+    POINT_EXODUS_ROAD_END           = 2,
+
+    PHASE_GILNEAS_186               = 186,
+    PHASE_EXODUS_RIDE               = 194
+};
+
+uint32 const ExodusCoachLifetimeMs          = 180000;
+Milliseconds const ExodusSeatCheck          = Milliseconds(100);
+uint32 const ExodusSeatChecks               = 30;
+Milliseconds const ExodusBoardTimeout       = Milliseconds(1000);
+Milliseconds const ExodusDepartDelay        = Milliseconds(2100);
+float const ExodusCoachSpeed                = 14.0f;
+float const ExodusLeaveSpeed                = 7.0f;
+// Checked every update; at 14 yd/s the coach covers under 2 yd between two.
+float const ExodusPassRadius                = 4.0f;
+float const ExodusAmbusherSearch            = 100.0f;
+
+// Where the parked coach stands, so that the player's coach simply takes its place.
+Position const ExodusCoachStart             = { -1670.69f, 2530.55f, 97.8546f, 4.38078f };
+Position const ExodusRiderLanding           = { -2216.0361f, 1816.3713f, 12.163871f, 3.4595966f };
+Position const ExodusWarningPoint           = { -2046.99f, 1909.69f, 80.55f };
+Position const ExodusAmbushPoint            = { -2085.9092f, 1891.0759f, 59.734818f };
+
+std::array<StagecoachSeat, 3> const ExodusHarnessSeats =
+{ {
+    { NPC_STAGECOACH_HORSE,     0, { 3.4764757f, -0.7888257f, 0.0f, 0.0f } },
+    { NPC_STAGECOACH_HORSE,     1, { 3.4764752f, 0.7888333f, 0.0f, 0.0f } },
+    { NPC_EXODUS_CARRIAGE,      SEAT_EXODUS_CARRIAGE, { 0.0f, 0.0f, -0.0138889f, 0.0f } }
+} };
+
+// Node 0 is replaced by wherever the coach stands.
+std::array<Position, 61> const ExodusRoute =
+{ {
+    { -1670.69f, 2530.55f, 97.85f },
+    { -1673.8396f, 2518.727f, 97.94112f },
+    { -1675.8396f, 2515.977f, 97.94112f },
+    { -1678.8396f, 2511.727f, 97.94112f },
+    { -1686.1624f, 2502.5347f, 97.59321f },
+    { -1693.6624f, 2493.0347f, 94.84321f },
+    { -1698.1624f, 2486.7847f, 92.59321f },
+    { -1701.1624f, 2480.0347f, 89.84321f },
+    { -1704.4124f, 2473.5347f, 87.09321f },
+    { -1702.6624f, 2460.5347f, 83.59321f },
+    { -1700.4124f, 2452.0347f, 82.09321f },
+    { -1699.1624f, 2441.2847f, 79.34321f },
+    { -1698.9124f, 2429.2847f, 75.84321f },
+    { -1703.1624f, 2422.7847f, 72.84321f },
+    { -1714.4124f, 2407.0347f, 65.34321f },
+    { -1724.6624f, 2392.7847f, 61.59321f },
+    { -1732.1624f, 2373.7847f, 61.34321f },
+    { -1736.9124f, 2358.2847f, 64.59321f },
+    { -1743.9124f, 2342.0347f, 68.09321f },
+    { -1749.9124f, 2322.5347f, 71.34321f },
+    { -1757.1624f, 2304.2847f, 75.59321f },
+    { -1764.4124f, 2290.7847f, 78.59321f },
+    { -1777.4124f, 2269.2847f, 83.09321f },
+    { -1794.4124f, 2255.0347f, 87.09321f },
+    { -1812.4124f, 2245.7847f, 89.59321f },
+    { -1828.4124f, 2232.2847f, 89.84321f },
+    { -1843.1624f, 2212.5347f, 89.84321f },
+    { -1855.1624f, 2194.0347f, 89.84321f },
+    { -1867.4124f, 2172.7847f, 89.84321f },
+    { -1869.1624f, 2152.7847f, 89.84321f },
+    { -1870.9124f, 2137.2847f, 89.84321f },
+    { -1871.4124f, 2121.2847f, 89.84321f },
+    { -1871.4124f, 2107.7847f, 89.84321f },
+    { -1871.67f, 2094.11f, 89.3169f },
+    { -1873.9751f, 2065.2651f, 89.5669f },
+    { -1877.78f, 2055.42f, 89.3169f },
+    { -1881.0569f, 1990.4431f, 89.4798f },
+    { -1877.0569f, 1960.9431f, 89.2298f },
+    { -1876.03f, 1953.82f, 89.14267f },
+    { -1881.5122f, 1913.095f, 89.39891f },
+    { -1888.66f, 1905.74f, 89.15094f },
+    { -1901.2f, 1902.605f, 89.436874f },
+    { -1911.45f, 1902.105f, 89.436874f },
+    { -1923.95f, 1901.355f, 89.436874f },
+    { -1936.45f, 1901.105f, 89.436874f },
+    { -1947.7f, 1901.105f, 89.436874f },
+    { -1960.45f, 1901.105f, 89.436874f },
+    { -1972.45f, 1901.355f, 89.436874f },
+    { -1988.7f, 1901.355f, 89.436874f },
+    { -1997.2f, 1902.105f, 89.436874f },
+    { -2010.45f, 1906.605f, 88.186874f },
+    { -2024.95f, 1910.355f, 86.186874f },
+    { -2037.45f, 1911.605f, 82.936874f },
+    { -2054.95f, 1908.105f, 76.936874f },
+    { -2070.7f, 1900.605f, 69.186874f },
+    { -2085.9092f, 1891.0759f, 59.734818f },
+    { -2099.0244f, 1874.7029f, 49.532658f },
+    { -2110.0244f, 1849.7029f, 37.782658f },
+    { -2135.7744f, 1821.9529f, 23.532658f },
+    { -2180.7744f, 1807.2029f, 13.032658f },
+    { -2213.64f, 1808.83f, 11.8305f }
+} };
+
+std::array<Position, 9> const ExodusRoadEnd =
+{ {
+    { -2213.64f, 1808.83f, 11.8305f },
+    { -2222.135f, 1806.0798f, 11.763344f },
+    { -2235.385f, 1801.5798f, 12.013344f },
+    { -2269.385f, 1790.5798f, 11.763344f },
+    { -2274.135f, 1789.0798f, 11.513344f },
+    { -2279.885f, 1787.3298f, 11.513344f },
+    { -2300.13f, 1780.33f, 11.19619f },
+    { -2307.7808f, 1772.8125f, 11.141481f },
+    { -2319.7986f, 1761.5295f, 11.060767f }
+} };
+
+struct ExodusBoulder
+{
+    Position Thrower;   // the Ogre Ambusher standing nearest this spot throws it
+    Position Target;
+    Milliseconds Delay;
+};
+
+std::array<ExodusBoulder, 3> const ExodusBoulders =
+{ {
+    { { -2132.67f, 1863.09f, 39.31f }, { -2100.3472f, 1852.4392f, 41.783604f }, Milliseconds(0) },
+    { { -2129.46f, 1857.51f, 40.83f }, { -2103.842f, 1856.6146f, 42.041733f }, Milliseconds(0) },
+    { { -2129.46f, 1857.51f, 40.83f }, { -2103.842f, 1856.6146f, 42.041733f }, Milliseconds(2050) }
+} };
+
+// 72767 - Summon Carriage
+class spell_gilneas_exodus_summon_carriage : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_exodus_summon_carriage);
+
+    SpellCastResult CheckRider()
+    {
+        Unit* caster = GetCaster();
+        if (caster->GetTypeId() != TYPEID_PLAYER || caster->GetVehicle())
+            return SPELL_FAILED_DONT_REPORT;
+
+        // One coach at a time; a second click while the first is put out does nothing.
+        if (caster->GetSummonedCreatureByEntry(NPC_EXODUS_HARNESS))
+            return SPELL_FAILED_DONT_REPORT;
+
+        return SPELL_CAST_OK;
+    }
+
+    // Instead of the summon's own vehicle handling, which would seat the player on the harness.
+    void SummonCoach(SpellEffIndex effIndex)
+    {
+        PreventHitDefaultEffect(effIndex);
+
+        Player* player = GetCaster()->ToPlayer();
+        if (!player)
+            return;
+
+        // No summoner, so the coach starts in no phase and no client is sent it before it is in 194.
+        TempSummon* harness = player->GetMap()->SummonCreature(NPC_EXODUS_HARNESS, ExodusCoachStart, nullptr, ExodusCoachLifetimeMs, nullptr);
+        if (!harness)
+            return;
+
+        harness->SetCreatorGUID(player->GetGUID());
+        player->AddSummonedCreature(harness->GetGUID(), NPC_EXODUS_HARNESS);
+        PhasingHandler::AddPhase(harness, PHASE_EXODUS_RIDE, true);
+        if (harness->IsAIEnabled)
+            harness->AI()->SetGUID(player->GetGUID(), DATA_EXODUS_RIDER);
+    }
+
+    void Register() override
+    {
+        OnCheckCast += SpellCheckCastFn(spell_gilneas_exodus_summon_carriage::CheckRider);
+        OnEffectHit += SpellEffectFn(spell_gilneas_exodus_summon_carriage::SummonCoach, EFFECT_0, SPELL_EFFECT_SUMMON);
+    }
+};
+
+struct npc_gilneas_exodus_stagecoach_harness : public npc_gilneas_stagecoach<3>
+{
+    npc_gilneas_exodus_stagecoach_harness(Creature* creature) : npc_gilneas_stagecoach<3>(creature, ExodusHarnessSeats) { }
+
+    void SetGUID(ObjectGuid guid, int32 id) override
+    {
+        if (id != DATA_EXODUS_RIDER || !_riderGuid.IsEmpty())
+            return;
+
+        _riderGuid = guid;
+        // Horses, carriage and riders take a few updates to be summoned and seated.
+        _scheduler.Schedule(ExodusSeatCheck, [this](TaskContext context)
+        {
+            if (!RidersSeated() && context.GetRepeatCounter() < ExodusSeatChecks)
+            {
+                context.Repeat();
+                return;
+            }
+
+            BoardRider();
+        });
+    }
+
+    void DoAction(int32 action) override
+    {
+        if (_dismissed)
+            return;
+
+        switch (action)
+        {
+            case ACTION_EXODUS_RIDER_BOARDED:
+                if (_riderBoarded)
+                    return;
+
+                _riderBoarded = true;
+                if (Player* rider = GetRider())
+                    rider->KilledMonsterCredit(NPC_STAGECOACH_CARRIAGE);
+                _scheduler.Schedule(ExodusDepartDelay, [this](TaskContext /*context*/)
+                {
+                    Depart();
+                });
+                break;
+            case ACTION_EXODUS_RIDER_LEFT:
+                if (_arrived)
+                    return;
+
+                // Off the ride aura: back to 186 at once rather than at the next area border.
+                if (Player* rider = GetRider())
+                    rider->CastSpell(rider, SPELL_UPDATE_ZONE_AURAS_AND_PHASE, true);
+                Dismiss();
+                break;
+            default:
+                break;
+        }
+    }
+
+    void MovementInform(uint32 type, uint32 pointId) override
+    {
+        if (type != EFFECT_MOTION_TYPE || _dismissed)
+            return;
+
+        // Not from inside the spline's finalize.
+        if (pointId == POINT_EXODUS_CRASH_SITE)
+            _scheduler.Schedule(Milliseconds(0), [this](TaskContext /*context*/) { SetDownRider(); });
+        else if (pointId == POINT_EXODUS_ROAD_END)
+            _scheduler.Schedule(Milliseconds(0), [this](TaskContext /*context*/) { Dismiss(); });
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        npc_gilneas_stagecoach<3>::UpdateAI(diff);
+        _scheduler.Update(diff);
+
+        if (!_departed || _arrived || _dismissed)
+            return;
+
+        if (!_warned && me->GetExactDist2d(&ExodusWarningPoint) < ExodusPassRadius)
+        {
+            _warned = true;
+            Warn();
+        }
+
+        if (!_ambushed && me->GetExactDist2d(&ExodusAmbushPoint) < ExodusPassRadius)
+        {
+            _ambushed = true;
+            Ambush();
+        }
+    }
+
+private:
+    Player* GetRider() const
+    {
+        return ObjectAccessor::GetPlayer(*me, _riderGuid);
+    }
+
+    Creature* GetCarriage() const
+    {
+        Vehicle* kit = me->GetVehicleKit();
+        Unit* carriage = kit ? kit->GetPassenger(SEAT_EXODUS_CARRIAGE) : nullptr;
+        return carriage && carriage->GetEntry() == NPC_EXODUS_CARRIAGE ? carriage->ToCreature() : nullptr;
+    }
+
+    bool RidersSeated() const
+    {
+        Creature* carriage = GetCarriage();
+        if (!carriage)
+            return false;
+
+        for (StagecoachSeat const& seat : StagecoachCarriageSeats)
+            if (!carriage->GetVehicleKit()->GetPassenger(seat.Seat))
+                return false;
+
+        return true;
+    }
+
+    // The harness and every creature riding it or its carriage, harness first.
+    std::vector<Creature*> CoachUnits() const
+    {
+        std::vector<Creature*> units = { me };
+        for (size_t i = 0; i < units.size(); ++i)
+            if (Vehicle* kit = units[i]->GetVehicleKit())
+                for (auto const& seat : kit->Seats)
+                    if (Creature* passenger = ObjectAccessor::GetCreature(*me, seat.second.Passenger.Guid))
+                        units.push_back(passenger);
+
+        return units;
+    }
+
+    void BoardRider()
+    {
+        Player* rider = GetRider();
+        Creature* carriage = GetCarriage();
+        if (!rider || !carriage || rider->GetVehicle())
+        {
+            TC_LOG_ERROR("scripts", "Exodus: coach %s could not take its rider %s (carriage %s)", me->GetGUID().ToString().c_str(),
+                _riderGuid.ToString().c_str(), carriage ? carriage->GetGUID().ToString().c_str() : "missing");
+            Dismiss();
+            return;
+        }
+
+        // The carriage is in 194 only, and a spell cannot reach what its caster cannot see.
+        rider->AddAura(SPELL_EXODUS_PHASE, rider);
+        rider->CastCustomSpell(SPELL_EXODUS_RIDE_CARRIAGE, SPELLVALUE_BASE_POINT0, SEAT_EXODUS_RIDER + 1, carriage, TRIGGERED_FULL_MASK);
+
+        _scheduler.Schedule(ExodusBoardTimeout, [this](TaskContext /*context*/)
+        {
+            if (_riderBoarded)
+                return;
+
+            TC_LOG_ERROR("scripts", "Exodus: %s did not board the carriage of coach %s", _riderGuid.ToString().c_str(), me->GetGUID().ToString().c_str());
+            if (Player* rider = GetRider())
+                rider->RemoveAurasDueToSpell(SPELL_EXODUS_PHASE);
+            Dismiss();
+        });
+    }
+
+    void Depart()
+    {
+        _departed = true;
+        me->SetSpeed(MOVE_RUN, ExodusCoachSpeed);
+        std::vector<Position> route = BuildGroundRoute(me, ExodusRoute.data(), ExodusRoute.size());
+        me->GetMotionMaster()->MoveSmoothPath(POINT_EXODUS_CRASH_SITE, route.data(), route.size(), false, false);
+    }
+
+    void Warn()
+    {
+        Creature* carriage = GetCarriage();
+        Unit* lorna = carriage ? carriage->GetVehicleKit()->GetPassenger(SEAT_EXODUS_LORNA) : nullptr;
+        if (lorna && lorna->GetEntry() == NPC_COACH_LORNA_CROWLEY && lorna->ToCreature()->IsAIEnabled)
+            lorna->ToCreature()->AI()->Talk(SAY_LORNA_UNDER_ATTACK, GetRider());
+    }
+
+    void Ambush()
+    {
+        std::list<Creature*> ogres;
+        me->GetCreatureListWithEntryInGrid(ogres, NPC_OGRE_AMBUSHER, ExodusAmbusherSearch);
+
+        for (ExodusBoulder const& boulder : ExodusBoulders)
+        {
+            Creature* thrower = nullptr;
+            for (Creature* ogre : ogres)
+                if (ogre->IsAlive() && (!thrower || ogre->GetExactDist2d(&boulder.Thrower) < thrower->GetExactDist2d(&boulder.Thrower)))
+                    thrower = ogre;
+
+            if (!thrower)
+                return;
+
+            ObjectGuid throwerGuid = thrower->GetGUID();
+            Position target = boulder.Target;
+            _scheduler.Schedule(boulder.Delay, [this, throwerGuid, target](TaskContext /*context*/)
+            {
+                if (Creature* ogre = ObjectAccessor::GetCreature(*me, throwerGuid))
+                    ogre->CastSpell(target.GetPositionX(), target.GetPositionY(), target.GetPositionZ(), SPELL_THROW_BOULDER, true);
+            });
+        }
+    }
+
+    void SetDownRider()
+    {
+        _arrived = true;
+
+        // The player is back in 186 once off the carriage.
+        for (Creature* unit : CoachUnits())
+            PhasingHandler::AddPhase(unit, PHASE_GILNEAS_186, true);
+
+        Creature* carriage = GetCarriage();
+        Player* rider = GetRider();
+        if (rider && carriage && rider->GetVehicleBase() == carriage)
+        {
+            rider->ExitVehicle();
+            rider->NearTeleportTo(ExodusRiderLanding.GetPositionX(), ExodusRiderLanding.GetPositionY(), ExodusRiderLanding.GetPositionZ(), ExodusRiderLanding.GetOrientation());
+            rider->CastSpell(rider, SPELL_UPDATE_ZONE_AURAS_AND_PHASE, true);
+        }
+
+        me->SetSpeed(MOVE_RUN, ExodusLeaveSpeed);
+        std::vector<Position> route = BuildGroundRoute(me, ExodusRoadEnd.data(), ExodusRoadEnd.size());
+        me->GetMotionMaster()->MoveSmoothPath(POINT_EXODUS_ROAD_END, route.data(), route.size(), false, false);
+    }
+
+    void Dismiss()
+    {
+        if (_dismissed)
+            return;
+
+        _dismissed = true;
+        _scheduler.CancelAll();
+        me->StopMoving();
+        if (Player* rider = GetRider())
+            rider->RemoveSummonedCreature(me->GetGUID());
+
+        // Hidden first: a passenger unsummoned in its seat would be seen hopping off.
+        std::vector<Creature*> units = CoachUnits();
+        for (Creature* unit : units)
+            unit->SetVisible(false);
+        for (auto itr = units.rbegin(); itr != units.rend(); ++itr)
+            (*itr)->DespawnOrUnsummon();
+    }
+
+    TaskScheduler _scheduler;
+    ObjectGuid _riderGuid;
+    bool _riderBoarded = false;
+    bool _departed = false;
+    bool _warned = false;
+    bool _ambushed = false;
+    bool _arrived = false;
+    bool _dismissed = false;
+};
+
+struct npc_gilneas_exodus_stagecoach_carriage : public npc_gilneas_stagecoach<6>
+{
+    npc_gilneas_exodus_stagecoach_carriage(Creature* creature) : npc_gilneas_stagecoach<6>(creature, StagecoachCarriageSeats) { }
+
+    void PassengerBoarded(Unit* passenger, int8 seatId, bool apply) override
+    {
+        if (passenger->GetTypeId() != TYPEID_PLAYER)
+        {
+            npc_gilneas_stagecoach<6>::PassengerBoarded(passenger, seatId, apply);
+            return;
+        }
+
+        Unit* harness = me->GetVehicleBase();
+        if (harness && harness->GetTypeId() == TYPEID_UNIT && harness->ToCreature()->IsAIEnabled)
+            harness->ToCreature()->AI()->DoAction(apply ? ACTION_EXODUS_RIDER_BOARDED : ACTION_EXODUS_RIDER_LEFT);
+    }
 };
 
 /*######
@@ -3361,5 +3835,8 @@ void AddSC_gilneas_c2()
     RegisterCreatureAI(npc_gilneas_swift_mountain_horse);
     RegisterCreatureAI(npc_gilneas_parked_stagecoach_harness);
     RegisterCreatureAI(npc_gilneas_parked_stagecoach_carriage);
+    RegisterSpellScript(spell_gilneas_exodus_summon_carriage);
+    RegisterCreatureAI(npc_gilneas_exodus_stagecoach_harness);
+    RegisterCreatureAI(npc_gilneas_exodus_stagecoach_carriage);
     RegisterCreatureAI(npc_gilneas_queen_mia_greymane);
 }

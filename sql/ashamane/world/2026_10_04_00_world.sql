@@ -1,7 +1,6 @@
 -- Gilneas, Ogre Minion 36293 on the hillside and in Koroth's Den (phase 186): eleven roam round
 -- their spots, one walks out and back from the road up to the den; back ~100 s after a kill
 -- (60 s corpse + 40). Clubbed in combat; drops at their Wowhead rates. Needs a restart.
--- The path's far end stops at (-2339.35, 1922.60); the route goes about 24 yd further, direction unknown.
 -- @touched: creature,creature_addon 802036,802070,802071,802072,802073,802074,802075,802076,802078,802080,802081,802082,802083,802119; waypoint_data 8020830; smart_scripts 36293; creature_loot_template 36293
 
 -- on no spot, and a second ogre on the patrol route
@@ -40,14 +39,16 @@ INSERT INTO `waypoint_data` (`id`,`point`,`position_x`,`position_y`,`position_z`
 (8020830,8,-2306.63,1906.69,64.06,0,0,0,0,100,0),
 (8020830,9,-2322.30,1914.05,70.78,0,0,0,0,100,0),
 (8020830,10,-2339.35,1922.60,72.86,0,0,0,0,100,0),
-(8020830,11,-2322.30,1914.05,70.78,0,0,0,0,100,0),
-(8020830,12,-2306.63,1906.69,64.06,0,0,0,0,100,0),
-(8020830,13,-2301.11,1890.74,56.30,0,0,0,0,100,0),
-(8020830,14,-2313.83,1873.85,45.60,0,0,0,0,100,0),
-(8020830,15,-2319.16,1856.32,38.19,0,0,0,0,100,0),
-(8020830,16,-2309.63,1846.85,33.22,0,0,0,0,100,0),
-(8020830,17,-2299.28,1845.42,28.34,0,0,0,0,100,0),
-(8020830,18,-2274.14,1837.51,16.59,0,0,0,0,100,0);
+(8020830,11,-2357.00,1938.76,71.51,0,0,0,0,100,0),
+(8020830,12,-2339.35,1922.60,72.86,0,0,0,0,100,0),
+(8020830,13,-2322.30,1914.05,70.78,0,0,0,0,100,0),
+(8020830,14,-2306.63,1906.69,64.06,0,0,0,0,100,0),
+(8020830,15,-2301.11,1890.74,56.30,0,0,0,0,100,0),
+(8020830,16,-2313.83,1873.85,45.60,0,0,0,0,100,0),
+(8020830,17,-2319.16,1856.32,38.19,0,0,0,0,100,0),
+(8020830,18,-2309.63,1846.85,33.22,0,0,0,0,100,0),
+(8020830,19,-2299.28,1845.42,28.34,0,0,0,0,100,0),
+(8020830,20,-2274.14,1837.51,16.59,0,0,0,0,100,0);
 
 DELETE FROM `smart_scripts` WHERE `entryorguid`=36293 AND `source_type`=0;
 INSERT INTO `smart_scripts` (`entryorguid`,`source_type`,`id`,`link`,`event_type`,`event_phase_mask`,`event_chance`,`event_flags`,`event_param1`,`event_param2`,`event_param3`,`event_param4`,`event_param5`,`event_param_string`,`action_type`,`action_param1`,`action_param2`,`action_param3`,`action_param4`,`action_param5`,`action_param6`,`target_type`,`target_param1`,`target_param2`,`target_param3`,`target_x`,`target_y`,`target_z`,`target_o`,`comment`) VALUES

@@ -369,8 +369,8 @@ class spell_gilneas_koroths_banner_swiped : public SpellScript
 // Everyone in the fight carries Generic Quest Invisibility 10 and its detection
 // (creature_template_addon), so only a player under the turn-in's 10 minute detection 95840
 // sees it. One scene runs at a time: a turn-in while it plays just reveals the one under way.
-// Levels are random 5-20 here, so nobody dies from damage: hits stop at 1 HP (Koroth at 60 %)
-// and every death is dealt by the beat.
+// Nobody dies from damage: hits stop at 1 HP (Koroth at 60 %) and every death is dealt by the
+// beat.
 enum IntroductionsAreInOrder
 {
     QUEST_INTRODUCTIONS_ARE_IN_ORDER    = 24472,

@@ -358,14 +358,18 @@ class spell_gilneas_koroths_banner_swiped : public SpellScript
 ## Quest 24472 - Introductions Are in Order: the turn-in at Prince Liam Greymane, phase 186
 ######*/
 
-// Liam walks 8 yd east and greets the player, plants Koroth's stolen banner on the road 3.2 s
-// in and yells his challenge at 5.4 s, then roars and walks back to his post at 13.5 s. The
-// banner brings a Forsaken squadron (25 soldiers, Captain Asther and a catapult) running down
-// the hill north-east of the road. They come into sight at about 13.6 s and halt short of the
-// banner; Asther mocks it at 17.2 s. At 29.3 s Koroth the Hillbreaker turns up beside his
-// banner, yells, and the squadron charges him. He cleaves through them in waves on a fixed
-// beat (the Koroth fight table below), then runs a few yards off, recovers and is gone 13 s
-// later. Each corpse fades 18 s after it falls.
+// Liam greets the player and walks 8 yd east (3.2 s); the moment he gets there he plants Koroth's
+// stolen banner on the road. Everything after is timed from the plant: his challenge 2.2 s
+// later, then a roar and the walk back to his post at 10.2 s. The banner brings a Forsaken
+// squadron (15 soldiers, Captain Asther and a catapult) running down the hill north-east of the
+// road. They come into sight about 10 s after the plant and halt short of the banner; Asther
+// mocks it at 13.9 s. At 26.1 s Koroth the Hillbreaker turns up beside his banner, yells, and
+// the squadron charges him. He cleaves through them in waves on a fixed beat (the Koroth fight
+// table below), then runs a few yards off, recovers and is gone 13 s later. Each corpse fades
+// 18 s after it falls.
+// A player who hands the quest in reopens Liam's gossip for the next quest, and the core stops a
+// quest giver who is walking (and reports the stopped walk as arrived), so Liam picks his walk
+// up again until he really is there.
 // Everyone in the fight carries Generic Quest Invisibility 10 and its detection
 // (creature_template_addon), so only a player under the turn-in's 10 minute detection 95840
 // sees it. One scene runs at a time: a turn-in while it plays just reveals the one under way.
@@ -432,47 +436,40 @@ struct ForsakenSquadMember
     uint8 Wave;
 };
 
-size_t const ForsakenSquadSize         = 27;
+size_t const ForsakenSquadSize         = 17;
 size_t const ForsakenSquadAsther       = 0;
 
+// Asther and the catapult run at the back.
 std::array<ForsakenSquadMember, ForsakenSquadSize> const ForsakenSquad =
 { {
-    { NPC_CAPTAIN_ASTHER,    {  8.00f,   7.50f }, { -2156.00f, 1814.80f }, { -2182.8801f, 1806.0192f, 12.4977f, 3.2916f }, 5 },
-    { NPC_FORSAKEN_CATAPULT, { 14.00f,  12.00f }, { -2149.00f, 1813.00f }, { -2176.9763f, 1813.3310f, 12.7876f, 3.1317f }, 3 },
-    { NPC_FORSAKEN_SOLDIER,  {  1.91f,  -6.42f }, { -2158.33f, 1807.89f }, { -2183.0586f, 1807.0778f, 12.5013f, 4.1594f }, 7 },
-    { NPC_FORSAKEN_SOLDIER,  {  3.34f,  -4.29f }, { -2154.69f, 1809.67f }, { -2183.8970f, 1806.5845f, 12.4994f, 4.0472f }, 7 },
-    { NPC_FORSAKEN_SOLDIER,  {  7.18f,   1.25f }, { -2158.87f, 1809.81f }, { -2182.6777f, 1807.4010f, 12.5083f, 4.1870f }, 8 },
-    { NPC_FORSAKEN_SOLDIER,  { -1.06f,  -8.39f }, { -2160.19f, 1807.17f }, { -2182.2769f, 1807.5336f, 12.5167f, 4.2815f }, 7 },
-    { NPC_FORSAKEN_SOLDIER,  {  6.12f,   2.12f }, { -2159.31f, 1811.93f }, { -2182.7083f, 1807.9486f, 12.5130f, 2.3999f }, 7 },
-    { NPC_FORSAKEN_SOLDIER,  { -2.33f,  -6.85f }, { -2160.93f, 1809.03f }, { -2182.2427f, 1808.3961f, 12.5289f, 2.5593f }, 2 },
-    { NPC_FORSAKEN_SOLDIER,  {  1.87f,  -5.76f }, { -2167.84f, 1804.85f }, { -2181.1785f, 1808.6971f, 12.5528f, 4.4080f }, 2 },
-    { NPC_FORSAKEN_SOLDIER,  {  6.27f,  -1.66f }, { -2162.34f, 1807.35f }, { -2181.6548f, 1809.0610f, 12.5527f, 2.8012f }, 2 },
-    { NPC_FORSAKEN_SOLDIER,  { -3.72f,  -5.67f }, { -2169.16f, 1805.50f }, { -2179.9287f, 1809.3251f, 12.5804f, 3.3855f }, 5 },
-    { NPC_FORSAKEN_SOLDIER,  {  4.91f,  -0.24f }, { -2162.90f, 1809.27f }, { -2181.2417f, 1809.6144f, 12.5557f, 2.6247f }, 2 },
-    { NPC_FORSAKEN_SOLDIER,  { -2.49f, -10.52f }, { -2163.83f, 1805.39f }, { -2180.8564f, 1810.2192f, 12.5675f, 2.7865f }, 2 },
-    { NPC_FORSAKEN_SOLDIER,  {  0.51f,  -4.34f }, { -2168.40f, 1806.77f }, { -2180.0579f, 1810.3444f, 12.5758f, 2.6624f }, 2 },
-    { NPC_FORSAKEN_SOLDIER,  { -0.90f,  -3.15f }, { -2168.73f, 1808.93f }, { -2179.6720f, 1811.0995f, 12.5887f, 2.7462f }, 4 },
-    { NPC_FORSAKEN_SOLDIER,  {  1.24f,   2.29f }, { -2163.03f, 1812.49f }, { -2180.3730f, 1811.2750f, 12.5677f, 3.3856f }, 2 },
-    { NPC_FORSAKEN_SOLDIER,  {  0.68f,  -1.57f }, { -2163.66f, 1808.00f }, { -2180.1038f, 1811.8391f, 12.6101f, 3.2555f }, 2 },
-    { NPC_FORSAKEN_SOLDIER,  { -2.05f,  -1.29f }, { -2169.55f, 1810.60f }, { -2179.0740f, 1812.3861f, 12.6261f, 2.8839f }, 1 },
-    { NPC_FORSAKEN_SOLDIER,  {  2.78f,  -2.85f }, { -2164.37f, 1807.31f }, { -2179.9067f, 1812.4603f, 12.6077f, 3.0207f }, 1 },
-    { NPC_FORSAKEN_SOLDIER,  {  3.50f,   0.95f }, { -2163.23f, 1811.43f }, { -2179.8910f, 1812.5171f, 12.6070f, 3.0279f }, 1 },
-    { NPC_FORSAKEN_SOLDIER,  {  1.72f,  -1.98f }, { -2164.81f, 1809.43f }, { -2179.7966f, 1812.8942f, 12.6129f, 3.4926f }, 1 },
-    { NPC_FORSAKEN_SOLDIER,  { -3.27f,   0.33f }, { -2170.16f, 1812.51f }, { -2178.9243f, 1813.0426f, 12.6013f, 2.9490f }, 1 },
-    { NPC_FORSAKEN_SOLDIER,  {  0.00f,   0.00f }, { -2165.44f, 1811.17f }, { -2179.6930f, 1813.4082f, 12.5852f, 3.1377f }, 1 },
-    { NPC_FORSAKEN_SOLDIER,  {  2.35f,   2.81f }, { -2164.05f, 1813.10f }, { -2179.5984f, 1814.1101f, 12.5326f, 3.2214f }, 1 },
+    { NPC_CAPTAIN_ASTHER,    {  5.00f,   5.00f }, { -2157.50f, 1816.50f }, { -2182.8801f, 1806.0192f, 12.4977f, 3.2916f }, 5 },
+    { NPC_FORSAKEN_CATAPULT, {  9.00f,   7.00f }, { -2151.50f, 1812.50f }, { -2176.9763f, 1813.3310f, 12.7876f, 3.1317f }, 3 },
+    { NPC_FORSAKEN_SOLDIER,  { -2.33f,  -6.85f }, { -2160.93f, 1809.03f }, { -2183.0586f, 1807.0778f, 12.5013f, 4.1594f }, 7 },
+    { NPC_FORSAKEN_SOLDIER,  { -1.06f,  -8.39f }, { -2160.19f, 1807.17f }, { -2183.8970f, 1806.5845f, 12.4994f, 4.0472f }, 7 },
     { NPC_FORSAKEN_SOLDIER,  { -1.40f,   1.43f }, { -2165.99f, 1813.09f }, { -2178.9840f, 1814.7424f, 12.5649f, 3.1143f }, 1 },
+    { NPC_FORSAKEN_SOLDIER,  { -3.27f,   0.33f }, { -2170.16f, 1812.51f }, { -2179.0740f, 1812.3861f, 12.6261f, 2.8839f }, 1 },
+    { NPC_FORSAKEN_SOLDIER,  {  0.51f,  -4.34f }, { -2168.40f, 1806.77f }, { -2179.8910f, 1812.5171f, 12.6070f, 3.0279f }, 1 },
+    { NPC_FORSAKEN_SOLDIER,  {  0.00f,   0.00f }, { -2165.44f, 1811.17f }, { -2179.5984f, 1814.1101f, 12.5326f, 3.2214f }, 1 },
     { NPC_FORSAKEN_SOLDIER,  { -0.22f,   3.66f }, { -2163.21f, 1814.58f }, { -2180.5322f, 1816.2053f, 12.3930f, 1.6049f }, 1 },
-    { NPC_FORSAKEN_SOLDIER,  {  2.07f,  -2.75f }, { -2155.43f, 1811.53f }, { -2181.9800f, 1819.2906f, 12.7505f, 1.9888f }, 6 }
+    { NPC_FORSAKEN_SOLDIER,  {  1.87f,  -5.76f }, { -2167.84f, 1804.85f }, { -2181.2417f, 1809.6144f, 12.5557f, 2.6247f }, 2 },
+    { NPC_FORSAKEN_SOLDIER,  {  2.78f,  -2.85f }, { -2164.37f, 1807.31f }, { -2182.2427f, 1808.3961f, 12.5289f, 2.5593f }, 2 },
+    { NPC_FORSAKEN_SOLDIER,  {  1.72f,  -1.98f }, { -2164.81f, 1809.43f }, { -2181.6548f, 1809.0610f, 12.5527f, 2.8012f }, 2 },
+    { NPC_FORSAKEN_SOLDIER,  { -3.72f,  -5.67f }, { -2169.16f, 1805.50f }, { -2180.3730f, 1811.2750f, 12.5677f, 3.3856f }, 2 },
+    { NPC_FORSAKEN_SOLDIER,  { -2.05f,  -1.29f }, { -2169.55f, 1810.60f }, { -2179.6720f, 1811.0995f, 12.5887f, 2.7462f }, 4 },
+    { NPC_FORSAKEN_SOLDIER,  { -0.90f,  -3.15f }, { -2168.73f, 1808.93f }, { -2179.9287f, 1809.3251f, 12.5804f, 3.3855f }, 5 },
+    { NPC_FORSAKEN_SOLDIER,  {  1.24f,   2.29f }, { -2163.03f, 1812.49f }, { -2181.9800f, 1819.2906f, 12.7505f, 1.9888f }, 6 },
+    { NPC_FORSAKEN_SOLDIER,  { -2.49f, -10.52f }, { -2163.83f, 1805.39f }, { -2182.6777f, 1807.4010f, 12.5083f, 4.1870f }, 8 }
 } };
 
-// Times from the turn-in.
-Milliseconds const LiamPlantBannerMs(3230);
-Milliseconds const LiamComeNoFurtherMs(5410);
-Milliseconds const LiamWalkBackMs(13450);
-Milliseconds const SquadSetsOffMs(4730);
-Milliseconds const AstherMocksMs(17160);
-Milliseconds const KorothArrivesMs(29320);
+// Times from the plant.
+Milliseconds const LiamComeNoFurtherMs(2180);
+Milliseconds const LiamWalkBackMs(10220);
+Milliseconds const SquadSetsOffMs(1500);
+Milliseconds const AstherMocksMs(13930);
+Milliseconds const KorothArrivesMs(26090);
+float const LiamArrivedDist            = 0.5f;
+// A walk cut short more often than this is given up and the scene goes on from where he is.
+uint8 const LiamWalkResumeLimit        = 10;
 // Only a fallback: Koroth ends the scene himself about 90 s in.
 Milliseconds const IntroductionsWatchdogMs(150000);
 float const LiamPostFacing              = 6.2657318f;
@@ -496,8 +493,8 @@ struct KorothFightBeat
     uint8 Arg;
 };
 
-// From his arrival; the catapult and Asther, the farthest back, need 4 s to reach their places.
-uint32 const KorothEngageDelayMs        = 4500;
+// From his arrival; Asther and the catapult, the farthest back, need under 4 s to reach their places.
+uint32 const KorothEngageDelayMs        = 4000;
 std::array<KorothFightBeat, 23> const KorothFight =
 { {
     {     0, KOROTH_STEP_TARGET,      3 },
@@ -540,41 +537,12 @@ struct npc_gilneas_crash_site_liam : public ScriptedAI
         _squad.fill(ObjectGuid::Empty);
         _koroth.Clear();
 
+        _player = player->GetGUID();
+        _walkResumes = 0;
         me->SetWalk(true);
         me->GetMotionMaster()->MovePoint(POINT_LIAM_PLANT_BANNER, LiamBannerWalkPos, false);
         Talk(SAY_LIAM_HERE_COME_THE_FORSAKEN, player);
 
-        ObjectGuid playerGuid = player->GetGUID();
-        _scheduler.Schedule(LiamPlantBannerMs, [this](TaskContext /*context*/)
-        {
-            DoCast(me, SPELL_PLACE_BANNER, true);
-            SummonSquad();
-        });
-        _scheduler.Schedule(LiamComeNoFurtherMs, [this, playerGuid](TaskContext /*context*/)
-        {
-            Talk(SAY_LIAM_COME_NO_FURTHER, ObjectAccessor::GetPlayer(*me, playerGuid));
-        });
-        _scheduler.Schedule(LiamWalkBackMs, [this](TaskContext /*context*/)
-        {
-            me->HandleEmoteCommand(EMOTE_ONESHOT_ROAR);
-            me->GetMotionMaster()->MovePoint(POINT_LIAM_POST, me->GetHomePosition(), false);
-        });
-        _scheduler.Schedule(SquadSetsOffMs, [this](TaskContext /*context*/)
-        {
-            for (size_t i = 0; i < ForsakenSquad.size(); ++i)
-                if (Creature* member = ObjectAccessor::GetCreature(*me, _squad[i]))
-                    MarchToHalt(member, ForsakenSquad[i]);
-        });
-        _scheduler.Schedule(AstherMocksMs, [this](TaskContext /*context*/)
-        {
-            if (Creature* asther = ObjectAccessor::GetCreature(*me, _squad[ForsakenSquadAsther]))
-                if (asther->IsAlive() && asther->IsAIEnabled)
-                    asther->AI()->Talk(SAY_ASTHER_WORTHLESS_MONGREL);
-        });
-        _scheduler.Schedule(KorothArrivesMs, [this](TaskContext /*context*/)
-        {
-            BringKoroth();
-        });
         _scheduler.Schedule(IntroductionsWatchdogMs, [this](TaskContext /*context*/)
         {
             EndScene(true);
@@ -599,13 +567,27 @@ struct npc_gilneas_crash_site_liam : public ScriptedAI
 
     void MovementInform(uint32 type, uint32 id) override
     {
-        if (type != POINT_MOTION_TYPE || id != POINT_LIAM_POST)
+        if (type != POINT_MOTION_TYPE || !_scene || (id != POINT_LIAM_PLANT_BANNER && id != POINT_LIAM_POST))
             return;
 
-        _scheduler.Schedule(Milliseconds(0), [this](TaskContext /*context*/)
+        _scheduler.Schedule(Milliseconds(0), [this, id](TaskContext /*context*/)
         {
-            me->SetWalk(false);
-            me->SetFacingTo(LiamPostFacing);
+            Position const& target = id == POINT_LIAM_POST ? me->GetHomePosition() : LiamBannerWalkPos;
+            if (me->GetExactDist2d(&target) > LiamArrivedDist && _walkResumes < LiamWalkResumeLimit)
+            {
+                ++_walkResumes;
+                me->GetMotionMaster()->MovePoint(id, target, false);
+                return;
+            }
+
+            _walkResumes = 0;
+            if (id == POINT_LIAM_PLANT_BANNER)
+                PlantBanner();
+            else
+            {
+                me->SetWalk(false);
+                me->SetFacingTo(LiamPostFacing);
+            }
         });
     }
 
@@ -620,6 +602,38 @@ struct npc_gilneas_crash_site_liam : public ScriptedAI
     }
 
 private:
+    void PlantBanner()
+    {
+        DoCast(me, SPELL_PLACE_BANNER, true);
+        SummonSquad();
+
+        _scheduler.Schedule(LiamComeNoFurtherMs, [this](TaskContext /*context*/)
+        {
+            Talk(SAY_LIAM_COME_NO_FURTHER, ObjectAccessor::GetPlayer(*me, _player));
+        });
+        _scheduler.Schedule(LiamWalkBackMs, [this](TaskContext /*context*/)
+        {
+            me->HandleEmoteCommand(EMOTE_ONESHOT_ROAR);
+            me->GetMotionMaster()->MovePoint(POINT_LIAM_POST, me->GetHomePosition(), false);
+        });
+        _scheduler.Schedule(SquadSetsOffMs, [this](TaskContext /*context*/)
+        {
+            for (size_t i = 0; i < ForsakenSquad.size(); ++i)
+                if (Creature* member = ObjectAccessor::GetCreature(*me, _squad[i]))
+                    MarchToHalt(member, ForsakenSquad[i]);
+        });
+        _scheduler.Schedule(AstherMocksMs, [this](TaskContext /*context*/)
+        {
+            if (Creature* asther = ObjectAccessor::GetCreature(*me, _squad[ForsakenSquadAsther]))
+                if (asther->IsAlive() && asther->IsAIEnabled)
+                    asther->AI()->Talk(SAY_ASTHER_WORTHLESS_MONGREL);
+        });
+        _scheduler.Schedule(KorothArrivesMs, [this](TaskContext /*context*/)
+        {
+            BringKoroth();
+        });
+    }
+
     void SummonSquad()
     {
         Position const& start = SquadRoute.front();
@@ -633,6 +647,8 @@ private:
 
             if (TempSummon* member = me->SummonCreature(data.Entry, pos, TEMPSUMMON_CORPSE_TIMED_DESPAWN, SquadCorpseDecayMs))
             {
+                // They start out of sight, often in cells no player keeps updated.
+                member->setActive(true);
                 member->SetSpeedRate(MOVE_RUN, SquadRunRate);
                 member->SetHomePosition(data.FightPos);
                 _squad[i] = member->GetGUID();
@@ -707,17 +723,17 @@ private:
         _koroth.Clear();
         _squad.fill(ObjectGuid::Empty);
 
-        if (me->IsAlive() && !me->IsInCombat())
-        {
-            me->SetWalk(false);
+        me->SetWalk(false);
+        if (me->IsAlive() && !me->IsInCombat() && me->GetExactDist2d(&me->GetHomePosition()) > LiamArrivedDist)
             me->GetMotionMaster()->MoveTargetedHome();
-        }
     }
 
     TaskScheduler _scheduler;
     SummonList _summons;
     std::array<ObjectGuid, ForsakenSquadSize> _squad;
     ObjectGuid _koroth;
+    ObjectGuid _player;
+    uint8 _walkResumes = 0;
     bool _scene = false;
 };
 

@@ -941,6 +941,201 @@ private:
     bool _engaged = false;
 };
 
+/*######
+## Quest 24616 - Losing Your Tail: the Dark Scout's trap on the road north of Belysra, phase 186
+######*/
+
+// Two Generic Triggers on the road (spawns 802215 and 802216) are the trap. A player on the
+// quest who comes within 7 yd of one is frozen by Freezing Trap Effect 70794 (20 s), which
+// makes the player cast Dark Scout Tracker 95845 (60 s, so the same player is not trapped again
+// before it runs out) and Summon Dark Scout 70795 (20 yd in front of the player).
+// The scout keeps the player's facing, her back to them. She speaks at 2.4 s, at 4.85 s she
+// talks and whispers the talisman hint to the player, and at 7.1 s she runs in and fights.
+// Belysra's Talisman 70797 breaks the freeze (its mechanic immunity, hotfixed to Freeze, dispels
+// it) and its dummy reaches her: she answers at once and runs in 0.45 s later if she has not
+// yet. Without the talisman she fights the frozen player; her hits do not break the trap.
+enum LosingYourTail
+{
+    QUEST_LOSING_YOUR_TAIL          = 24616,
+
+    NPC_DARK_SCOUT                  = 37953,
+
+    SPELL_FREEZING_TRAP_EFFECT      = 70794,
+    SPELL_DARK_SCOUT_TRACKER        = 95845,
+    SPELL_BELYSRAS_TALISMAN         = 70797,
+
+    SAY_DARK_SCOUT_EASY_PREY        = 0,
+    SAY_DARK_SCOUT_HOW_DID_YOU      = 1,
+    SAY_DARK_SCOUT_TALISMAN_HINT    = 2
+};
+
+float const DarkScoutTrapRange          = 7.0f;
+float const DarkScoutSearchRange        = 100.0f;
+Milliseconds const DarkScoutTrapScanMs(250);
+Milliseconds const DarkScoutEasyPreyMs(2400);
+Milliseconds const DarkScoutHintMs(4850);
+Milliseconds const DarkScoutRunMs(7100);
+Milliseconds const DarkScoutAnswerRunMs(450);
+
+struct npc_gilneas_dark_scout_trap : public ScriptedAI
+{
+    npc_gilneas_dark_scout_trap(Creature* creature) : ScriptedAI(creature)
+    {
+        me->SetReactState(REACT_PASSIVE);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_scanTimer > diff)
+        {
+            _scanTimer -= diff;
+            return;
+        }
+        _scanTimer = DarkScoutTrapScanMs.count();
+
+        std::list<Player*> players;
+        me->GetPlayerListInGrid(players, DarkScoutTrapRange);
+        for (Player* player : players)
+        {
+            if (!player->IsAlive() || player->GetQuestStatus(QUEST_LOSING_YOUR_TAIL) != QUEST_STATUS_INCOMPLETE)
+                continue;
+
+            if (player->HasAura(SPELL_DARK_SCOUT_TRACKER) || player->HasAura(SPELL_FREEZING_TRAP_EFFECT))
+                continue;
+
+            me->CastSpell(player, SPELL_FREEZING_TRAP_EFFECT, true);
+            if (!player->HasAura(SPELL_FREEZING_TRAP_EFFECT))
+                TC_LOG_ERROR("scripts", "npc_gilneas_dark_scout_trap: Freezing Trap Effect %u from trigger " UI64FMTD " did not land on %s",
+                    SPELL_FREEZING_TRAP_EFFECT, me->GetSpawnId(), player->GetGUID().ToString().c_str());
+        }
+    }
+
+private:
+    uint32 _scanTimer = 0;
+};
+
+struct npc_gilneas_dark_scout : public ScriptedAI
+{
+    npc_gilneas_dark_scout(Creature* creature) : ScriptedAI(creature)
+    {
+        me->SetCanDualWield(true);
+        me->SetReactState(REACT_PASSIVE);
+    }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        Player* player = summoner->ToPlayer();
+        if (!player)
+            return;
+
+        _player = player->GetGUID();
+
+        _scheduler.Schedule(DarkScoutEasyPreyMs, [this](TaskContext /*context*/)
+        {
+            Talk(SAY_DARK_SCOUT_EASY_PREY, ObjectAccessor::GetPlayer(*me, _player));
+        });
+        _scheduler.Schedule(DarkScoutHintMs, [this](TaskContext /*context*/)
+        {
+            if (!_answered)
+                Talk(SAY_DARK_SCOUT_TALISMAN_HINT, ObjectAccessor::GetPlayer(*me, _player));
+        });
+        _scheduler.Schedule(DarkScoutRunMs, [this](TaskContext /*context*/)
+        {
+            RunIn();
+        });
+    }
+
+    void SpellHit(Unit* caster, SpellInfo const* spell) override
+    {
+        if (spell->Id != SPELL_BELYSRAS_TALISMAN || _answered || !caster || caster->GetGUID() != _player)
+            return;
+
+        _answered = true;
+        Talk(SAY_DARK_SCOUT_HOW_DID_YOU, caster);
+        if (!_running)
+            _scheduler.Schedule(DarkScoutAnswerRunMs, [this](TaskContext /*context*/)
+            {
+                RunIn();
+            });
+    }
+
+    // Struck before she runs in (a pet, say): she goes for the player at once.
+    void DamageTaken(Unit* /*attacker*/, uint32& /*damage*/) override
+    {
+        if (!_running && !_player.IsEmpty())
+            _scheduler.Schedule(Milliseconds(0), [this](TaskContext /*context*/)
+            {
+                RunIn();
+            });
+    }
+
+    void EnterEvadeMode(EvadeReason /*why*/) override
+    {
+        me->DespawnOrUnsummon();
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+
+        if (!UpdateVictim())
+            return;
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    void RunIn()
+    {
+        if (_running)
+            return;
+
+        _running = true;
+        me->SetReactState(REACT_AGGRESSIVE);
+        Player* player = ObjectAccessor::GetPlayer(*me, _player);
+        if (!player || !player->IsAlive())
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        AttackStart(player);
+    }
+
+    TaskScheduler _scheduler;
+    ObjectGuid _player;
+    bool _running = false;
+    bool _answered = false;
+};
+
+// 70797 - Belysra's Talisman
+// The dummy goes to the nearest Dark Scout (conditions); a player's own scout is preferred over
+// someone else's standing nearer.
+class spell_gilneas_belysras_talisman : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_belysras_talisman);
+
+    void SelectOwnScout(WorldObject*& target)
+    {
+        Unit* caster = GetCaster();
+        std::list<Creature*> scouts;
+        caster->GetCreatureListWithEntryInGrid(scouts, NPC_DARK_SCOUT, DarkScoutSearchRange);
+        for (Creature* scout : scouts)
+        {
+            if (scout->IsAlive() && scout->IsSummon() && scout->ToTempSummon()->GetSummonerGUID() == caster->GetGUID())
+            {
+                target = scout;
+                return;
+            }
+        }
+    }
+
+    void Register() override
+    {
+        OnObjectTargetSelect += SpellObjectTargetSelectFn(spell_gilneas_belysras_talisman::SelectOwnScout, EFFECT_1, TARGET_UNIT_NEARBY_ENTRY);
+    }
+};
+
 void AddSC_gilneas_c3()
 {
     RegisterCreatureAI(npc_gilneas_crash_survivor);
@@ -950,4 +1145,7 @@ void AddSC_gilneas_c3()
     RegisterCreatureAI(npc_gilneas_crash_site_liam);
     RegisterCreatureAI(npc_gilneas_forsaken_squadron);
     RegisterCreatureAI(npc_gilneas_koroth_banner_fight);
+    RegisterCreatureAI(npc_gilneas_dark_scout_trap);
+    RegisterCreatureAI(npc_gilneas_dark_scout);
+    RegisterSpellScript(spell_gilneas_belysras_talisman);
 }

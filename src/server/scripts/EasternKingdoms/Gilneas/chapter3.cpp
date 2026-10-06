@@ -19,6 +19,8 @@
 #include "ScriptMgr.h"
 #include "CellImpl.h"
 #include "CreatureTextMgr.h"
+#include "GameObject.h"
+#include "GameObjectAI.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Log.h"
@@ -26,7 +28,9 @@
 #include "MotionMaster.h"
 #include "MoveSpline.h"
 #include "ObjectAccessor.h"
+#include "ObjectMgr.h"
 #include "Player.h"
+#include "QuestDef.h"
 #include "ScriptedCreature.h"
 #include "Spell.h"
 #include "SpellScript.h"
@@ -1575,6 +1579,82 @@ class spell_gilneas_summon_taldoren_tracker : public SpellScript
     }
 };
 
+/*######
+## Quest 24593 - Neither Human Nor Beast: the Wells of Tal'doren, phase 186
+######*/
+
+// Each well has a Generic Trigger standing on it and a druid 3 yd away. Opening a well for the
+// quest puts Tal'doren Well 71200 (the 12 s glow) on its trigger, and the druid blesses the
+// player. The wells carry no spell of their own (Data10 is 0), so the player never gets the
+// aura. A well whose objective is already done does nothing.
+// GossipHello runs at the top of GameObject::Use, before the core credits the objective; the
+// client's report-use packet calls it a second time with reportUse set, which is ignored.
+enum NeitherHumanNorBeast
+{
+    QUEST_NEITHER_HUMAN_NOR_BEAST   = 24593,
+
+    NPC_GENERIC_TRIGGER_MULTIPHASE  = 35374,
+    NPC_LYROS_SWIFTWIND             = 37870,
+    NPC_VASSANDRA_STORMCLAW         = 37873,
+    NPC_TALRAN_OF_THE_WILD          = 36814,
+
+    GO_WELL_OF_FURY                 = 201950,
+    GO_WELL_OF_TRANQUILITY          = 201951,
+    GO_WELL_OF_BALANCE              = 201952,
+
+    SPELL_TALDOREN_WELL             = 71200,
+
+    SAY_DRUID_WELL_BLESSING         = 0
+};
+
+float const WellTriggerSearchRange  = 2.0f;
+float const WellDruidSearchRange    = 10.0f;
+
+struct go_gilneas_taldoren_well : public GameObjectAI
+{
+    go_gilneas_taldoren_well(GameObject* go) : GameObjectAI(go) { }
+
+    bool GossipHello(Player* player, bool reportUse) override
+    {
+        if (reportUse || !IsObjectiveOpen(player))
+            return false;
+
+        if (Creature* trigger = go->FindNearestCreature(NPC_GENERIC_TRIGGER_MULTIPHASE, WellTriggerSearchRange))
+            trigger->CastSpell(trigger, SPELL_TALDOREN_WELL, true);
+
+        if (uint32 druidEntry = GetDruidEntry())
+            if (Creature* druid = go->FindNearestCreature(druidEntry, WellDruidSearchRange))
+                druid->AI()->Talk(SAY_DRUID_WELL_BLESSING, player);
+
+        return false;
+    }
+
+private:
+    bool IsObjectiveOpen(Player* player) const
+    {
+        if (player->GetQuestStatus(QUEST_NEITHER_HUMAN_NOR_BEAST) != QUEST_STATUS_INCOMPLETE)
+            return false;
+
+        Quest const* quest = sObjectMgr->GetQuestTemplate(QUEST_NEITHER_HUMAN_NOR_BEAST);
+        for (QuestObjective const& objective : quest->GetObjectives())
+            if (objective.Type == QUEST_OBJECTIVE_GAMEOBJECT && objective.ObjectID == int32(go->GetEntry()))
+                return !player->IsQuestObjectiveComplete(objective);
+
+        return false;
+    }
+
+    uint32 GetDruidEntry() const
+    {
+        switch (go->GetEntry())
+        {
+            case GO_WELL_OF_FURY:           return NPC_LYROS_SWIFTWIND;
+            case GO_WELL_OF_TRANQUILITY:    return NPC_VASSANDRA_STORMCLAW;
+            case GO_WELL_OF_BALANCE:        return NPC_TALRAN_OF_THE_WILD;
+            default:                        return 0;
+        }
+    }
+};
+
 void AddSC_gilneas_c3()
 {
     RegisterCreatureAI(npc_gilneas_crash_survivor);
@@ -1593,4 +1673,5 @@ void AddSC_gilneas_c3()
     RegisterCreatureAI(npc_gilneas_taldoren_tracker);
     RegisterSpellScript(spell_gilneas_horn_of_taldoren);
     RegisterSpellScript(spell_gilneas_summon_taldoren_tracker);
+    RegisterGameObjectAI(go_gilneas_taldoren_well);
 }

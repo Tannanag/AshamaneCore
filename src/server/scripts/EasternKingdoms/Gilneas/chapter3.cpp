@@ -17,12 +17,14 @@
 
 #include "gilneas.h"
 #include "ScriptMgr.h"
+#include "CreatureTextMgr.h"
 #include "Log.h"
 #include "Map.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "ScriptedCreature.h"
+#include "Spell.h"
 #include "SpellScript.h"
 
 /*######
@@ -1136,6 +1138,134 @@ class spell_gilneas_belysras_talisman : public SpellScript
     }
 };
 
+/*######
+## Quest 24627 - At Our Doorstep: Tobias brings word of the Scythe, phase 186
+######*/
+
+// The reward spell 71042 makes the player cast Summon Tobias 71036. Tobias runs up to Lord
+// Darius Crowley, reports, Crowley roars and gives the order, Tobias answers and runs off north
+// out of Tal'doren, and is gone the moment he gets there.
+enum AtOurDoorstep
+{
+    NPC_LORD_DARIUS_CROWLEY         = 37195,
+
+    SAY_TOBIAS_DARK_RANGERS         = 0,
+    SAY_TOBIAS_IT_WILL_BE_DONE      = 1,
+    SAY_CROWLEY_GET_OUR_MEN         = 0,
+
+    POINT_TOBIAS_REPORT             = 1,
+    POINT_TOBIAS_LEAVE              = 2
+};
+
+// The spell's own destination is 50 yd behind the player, out of the clearing.
+Position const TobiasDoorstepSummonPos      = { -2066.557f, 1290.323f, -84.751f, 4.4636f };
+Position const TobiasDoorstepReportPos      = { -2068.977f, 1280.795f, -85.588f };
+std::array<Position, 17> const TobiasDoorstepLeavePath =
+{ {
+    { -2070.357f, 1286.969f, -85.078f },
+    { -2070.607f, 1288.969f, -84.828f },
+    { -2071.357f, 1291.719f, -84.578f },
+    { -2071.857f, 1293.719f, -84.328f },
+    { -2072.107f, 1294.719f, -84.078f },
+    { -2072.357f, 1295.719f, -84.078f },
+    { -2072.607f, 1297.719f, -83.828f },
+    { -2073.107f, 1299.469f, -83.578f },
+    { -2073.607f, 1301.469f, -83.328f },
+    { -2074.107f, 1304.469f, -83.078f },
+    { -2075.857f, 1312.969f, -83.328f },
+    { -2076.857f, 1316.969f, -83.578f },
+    { -2078.357f, 1323.719f, -83.328f },
+    { -2079.107f, 1326.719f, -83.078f },
+    { -2079.357f, 1328.719f, -82.828f },
+    { -2079.857f, 1330.469f, -82.578f },
+    { -2080.236f, 1331.142f, -82.569f }
+} };
+float const TobiasCrowleySearchRange        = 30.0f;
+Milliseconds const TobiasDarkRangersMs(3050);
+Milliseconds const TobiasCrowleyOrderMs(10600);
+Milliseconds const TobiasItWillBeDoneMs(15550);
+Milliseconds const TobiasLeaveMs(17500);
+Milliseconds const TobiasDespawnDelayMs(350);
+
+struct npc_gilneas_tobias_doorstep : public ScriptedAI
+{
+    npc_gilneas_tobias_doorstep(Creature* creature) : ScriptedAI(creature)
+    {
+        me->SetReactState(REACT_PASSIVE);
+    }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        Player* player = summoner->ToPlayer();
+        if (!player)
+            return;
+
+        _player = player->GetGUID();
+
+        me->SetWalk(false);
+        me->GetMotionMaster()->MovePoint(POINT_TOBIAS_REPORT, TobiasDoorstepReportPos, false);
+
+        _scheduler.Schedule(TobiasDarkRangersMs, [this](TaskContext /*context*/)
+        {
+            Talk(SAY_TOBIAS_DARK_RANGERS, ObjectAccessor::GetPlayer(*me, _player));
+        });
+        _scheduler.Schedule(TobiasCrowleyOrderMs, [this](TaskContext /*context*/)
+        {
+            if (Creature* crowley = me->FindNearestCreature(NPC_LORD_DARIUS_CROWLEY, TobiasCrowleySearchRange))
+                sCreatureTextMgr->SendChat(crowley, SAY_CROWLEY_GET_OUR_MEN, ObjectAccessor::GetPlayer(*me, _player));
+            else
+                TC_LOG_ERROR("scripts", "npc_gilneas_tobias_doorstep: no Lord Darius Crowley %u within %.0f yd of Tobias",
+                    uint32(NPC_LORD_DARIUS_CROWLEY), TobiasCrowleySearchRange);
+        });
+        _scheduler.Schedule(TobiasItWillBeDoneMs, [this](TaskContext /*context*/)
+        {
+            Talk(SAY_TOBIAS_IT_WILL_BE_DONE, ObjectAccessor::GetPlayer(*me, _player));
+        });
+        _scheduler.Schedule(TobiasLeaveMs, [this](TaskContext /*context*/)
+        {
+            // MoveSmoothPath overwrites the first point with the mover's own position.
+            std::vector<Position> path;
+            path.reserve(TobiasDoorstepLeavePath.size() + 1);
+            path.push_back(me->GetPosition());
+            path.insert(path.end(), TobiasDoorstepLeavePath.begin(), TobiasDoorstepLeavePath.end());
+
+            me->SetWalk(false);
+            me->GetMotionMaster()->MoveSmoothPath(POINT_TOBIAS_LEAVE, path.data(), path.size(), false);
+        });
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type == EFFECT_MOTION_TYPE && id == POINT_TOBIAS_LEAVE)
+            me->DespawnOrUnsummon(TobiasDespawnDelayMs);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+    }
+
+private:
+    TaskScheduler _scheduler;
+    ObjectGuid _player;
+};
+
+// 71036 - Summon Tobias
+class spell_gilneas_summon_tobias : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_summon_tobias);
+
+    void SetDest(SpellDestination& dest)
+    {
+        dest.Relocate(TobiasDoorstepSummonPos);
+    }
+
+    void Register() override
+    {
+        OnDestinationTargetSelect += SpellDestinationTargetSelectFn(spell_gilneas_summon_tobias::SetDest, EFFECT_0, TARGET_DEST_DEST_BACK);
+    }
+};
+
 void AddSC_gilneas_c3()
 {
     RegisterCreatureAI(npc_gilneas_crash_survivor);
@@ -1148,4 +1278,6 @@ void AddSC_gilneas_c3()
     RegisterCreatureAI(npc_gilneas_dark_scout_trap);
     RegisterCreatureAI(npc_gilneas_dark_scout);
     RegisterSpellScript(spell_gilneas_belysras_talisman);
+    RegisterCreatureAI(npc_gilneas_tobias_doorstep);
+    RegisterSpellScript(spell_gilneas_summon_tobias);
 }

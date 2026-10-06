@@ -17,10 +17,14 @@
 
 #include "gilneas.h"
 #include "ScriptMgr.h"
+#include "CellImpl.h"
 #include "CreatureTextMgr.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
 #include "Log.h"
 #include "Map.h"
 #include "MotionMaster.h"
+#include "MoveSpline.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "ScriptedCreature.h"
@@ -1266,6 +1270,311 @@ class spell_gilneas_summon_tobias : public SpellScript
     }
 };
 
+/*######
+## Quest 24646 - Take Back What's Ours: the Horn of Tal'doren at Wood's End Cabin, phase 186
+######*/
+
+// The Horn of Tal'doren 71061 sends event 23338. Tobias Mistmantle then stands on one fixed spot
+// south of the cabin, wherever the player blew the horn, and calls up his worgen: Forcecast Summon
+// Tal'doren Tracker 71011 makes every Veteran Dark Ranger within 100 yd cast Summon Tal'doren
+// Tracker 71008, so each living ranger gets a tracker of its own somewhere within 50 yd, which runs
+// in and takes it on. The rangers turn from the player to the trackers. 25.5 s later Tobias casts
+// Retreat Trackers 71018: every tracker War Stomps 71019 (the rangers beside it are stunned 5 s),
+// runs to one of four spots below the cabin and leaps off into the woods from there, gone on
+// landing. Tobias is gone 43.8 s after he appears. One Tobias at a time: a horn blown while he is
+// out does nothing.
+// Neither side can kill the other (creature_sparring_template, 85 % for both entries).
+enum TakeBackWhatsOurs
+{
+    NPC_VETERAN_DARK_RANGER             = 38022,
+    NPC_TALDOREN_TRACKER                = 38027,
+    NPC_TOBIAS_MISTMANTLE_HORN          = 38029,
+
+    SPELL_FORCECAST_SUMMON_TRACKER      = 71011,
+    SPELL_RETREAT_TRACKERS              = 71018,
+    SPELL_WAR_STOMP                     = 71019,
+
+    SAY_TOBIAS_KEEP_THEM_OCCUPIED       = 0,
+    SAY_TOBIAS_FALL_BACK                = 1,
+
+    POINT_TRACKER_REGROUP               = 1,
+    POINT_TRACKER_LAND                  = 2
+};
+
+Position const TobiasHornPos            = { -2146.12f, 1583.35f, -48.8068f, 1.23918f };
+float const TobiasHornSearchRadius      = 5.0f;
+uint32 const TobiasHornDespawnMs        = 43800;
+Milliseconds const TobiasCallTrackersMs(2085);
+Milliseconds const TobiasKeepThemOccupiedMs(2210);
+Milliseconds const TobiasRetreatMs(27605);
+Milliseconds const TobiasFallBackMs(27730);
+
+// Each tracker picks one pair at random: where it regroups, and where it lands.
+std::array<std::pair<Position, Position>, 4> const TrackerRetreatRoutes =
+{ {
+    { { -2121.42f, 1583.71f, -48.57f }, { -2036.51f, 1538.77f, -49.31f } },
+    { { -2120.76f, 1580.08f, -49.05f }, { -2164.89f, 1506.46f, -52.60f } },
+    { { -2111.50f, 1584.73f, -48.00f }, { -2047.72f, 1530.62f, -50.58f } },
+    { { -2140.88f, 1578.15f, -49.55f }, { -2135.28f, 1511.42f, -55.85f } }
+} };
+float const TrackerSummonRadius         = 50.0f;
+float const TrackerRangerSearch         = 40.0f;
+// Enough to take a ranger off a player it has been fighting for a while.
+float const TrackerRangerThreat         = 10000.0f;
+float const TrackerRetreatSpeed         = 9.6f;
+float const TrackerLeapSpeed            = 24.0f;
+float const TrackerLeapApex             = 25.0f;
+Milliseconds const TrackerEngageMs(330);
+Milliseconds const TrackerRetreatRunMs(410);
+Milliseconds const TrackerLeapDelayMs(1000);
+// Only a fallback: Tobias calls the retreat 25.5 s after the trackers appear.
+Milliseconds const TrackerSelfRetreatMs(30000);
+
+struct npc_gilneas_tobias_horn : public ScriptedAI
+{
+    npc_gilneas_tobias_horn(Creature* creature) : ScriptedAI(creature)
+    {
+        me->SetReactState(REACT_PASSIVE);
+    }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        _player = summoner->GetGUID();
+
+        // The horn works from anywhere; with no player near, his cell would not be updated.
+        me->setActive(true);
+
+        _scheduler.Schedule(TobiasCallTrackersMs, [this](TaskContext /*context*/)
+        {
+            DoCastSelf(SPELL_FORCECAST_SUMMON_TRACKER, true);
+        });
+        _scheduler.Schedule(TobiasKeepThemOccupiedMs, [this](TaskContext /*context*/)
+        {
+            Talk(SAY_TOBIAS_KEEP_THEM_OCCUPIED, ObjectAccessor::GetPlayer(*me, _player));
+        });
+        _scheduler.Schedule(TobiasRetreatMs, [this](TaskContext /*context*/)
+        {
+            DoCastSelf(SPELL_RETREAT_TRACKERS, true);
+        });
+        _scheduler.Schedule(TobiasFallBackMs, [this](TaskContext /*context*/)
+        {
+            Talk(SAY_TOBIAS_FALL_BACK, ObjectAccessor::GetPlayer(*me, _player));
+        });
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+    }
+
+private:
+    TaskScheduler _scheduler;
+    ObjectGuid _player;
+};
+
+struct npc_gilneas_taldoren_tracker : public ScriptedAI
+{
+    npc_gilneas_taldoren_tracker(Creature* creature) : ScriptedAI(creature) { }
+
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        me->setActive(true);
+
+        ObjectGuid rangerGuid = summoner->GetGUID();
+        _scheduler.Schedule(TrackerEngageMs, [this, rangerGuid](TaskContext /*context*/)
+        {
+            Creature* ranger = ObjectAccessor::GetCreature(*me, rangerGuid);
+            if (!ranger || !ranger->IsAlive())
+                ranger = FindRanger();
+            if (ranger)
+                Engage(ranger);
+        });
+        _scheduler.Schedule(TrackerSelfRetreatMs, [this](TaskContext /*context*/)
+        {
+            Retreat();
+        });
+    }
+
+    void AttackStart(Unit* who) override
+    {
+        if (_retreating)
+            return;
+
+        ScriptedAI::AttackStart(who);
+    }
+
+    // Its ranger killed and nobody else on it: on to the next ranger, not back to where it appeared.
+    void EnterEvadeMode(EvadeReason why) override
+    {
+        if (_retreating)
+            return;
+
+        if (Creature* ranger = FindRanger())
+        {
+            Engage(ranger);
+            return;
+        }
+
+        ScriptedAI::EnterEvadeMode(why);
+    }
+
+    void SpellHit(Unit* /*caster*/, SpellInfo const* spell) override
+    {
+        if (spell->Id == SPELL_RETREAT_TRACKERS)
+            Retreat();
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (!_retreating)
+            return;
+
+        if (type == POINT_MOTION_TYPE && id == POINT_TRACKER_REGROUP)
+        {
+            _scheduler.Schedule(TrackerLeapDelayMs, [this](TaskContext /*context*/)
+            {
+                // MoveJump takes the launch speed; the apex is speedZ^2 / 2g
+                me->GetMotionMaster()->MoveJump(_landing, TrackerLeapSpeed,
+                    std::sqrt(2.0f * Movement::gravity * TrackerLeapApex), POINT_TRACKER_LAND);
+            });
+        }
+        else if (type == EFFECT_MOTION_TYPE && id == POINT_TRACKER_LAND)
+        {
+            _scheduler.Schedule(Milliseconds(0), [this](TaskContext /*context*/)
+            {
+                me->DespawnOrUnsummon();
+            });
+        }
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+
+        if (_retreating || !UpdateVictim())
+            return;
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    Creature* FindRanger() const
+    {
+        std::list<Creature*> rangers;
+        me->GetCreatureListWithEntryInGrid(rangers, NPC_VETERAN_DARK_RANGER, TrackerRangerSearch);
+        rangers.remove_if([](Creature* ranger) { return !ranger->IsAlive() || ranger->IsInEvadeMode(); });
+        if (rangers.empty())
+            return nullptr;
+
+        rangers.sort(Trinity::ObjectDistanceOrderPred(me));
+        return rangers.front();
+    }
+
+    void Engage(Creature* ranger)
+    {
+        AttackStart(ranger);
+        me->AddThreat(ranger, TrackerRangerThreat);
+
+        if (!ranger->IsInCombat() && ranger->IsAIEnabled)
+            ranger->AI()->AttackStart(me);
+        ranger->AddThreat(me, TrackerRangerThreat);
+    }
+
+    void Retreat()
+    {
+        if (_retreating)
+            return;
+
+        _retreating = true;
+        _scheduler.CancelAll();
+
+        DoCastSelf(SPELL_WAR_STOMP, true);
+        me->AttackStop();
+        me->SetReactState(REACT_PASSIVE);
+
+        auto const& route = Trinity::Containers::SelectRandomContainerElement(TrackerRetreatRoutes);
+        _landing = route.second;
+        Position const regroup = route.first;
+        _scheduler.Schedule(TrackerRetreatRunMs, [this, regroup](TaskContext /*context*/)
+        {
+            me->SetWalk(false);
+            me->SetSpeed(MOVE_RUN, TrackerRetreatSpeed);
+            me->GetMotionMaster()->MovePoint(POINT_TRACKER_REGROUP, regroup, false);
+        });
+    }
+
+    TaskScheduler _scheduler;
+    Position _landing;
+    bool _retreating = false;
+};
+
+// 71061 - Horn of Tal'doren
+class spell_gilneas_horn_of_taldoren : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_horn_of_taldoren);
+
+    void HandleSendEvent(SpellEffIndex effIndex)
+    {
+        PreventHitDefaultEffect(effIndex);
+
+        Unit* caster = GetCaster();
+        if (!caster || FindTobias(caster))
+            return;
+
+        if (!caster->SummonCreature(NPC_TOBIAS_MISTMANTLE_HORN, TobiasHornPos, TEMPSUMMON_TIMED_DESPAWN, TobiasHornDespawnMs))
+            TC_LOG_ERROR("scripts", "spell_gilneas_horn_of_taldoren: could not summon Tobias Mistmantle %u",
+                uint32(NPC_TOBIAS_MISTMANTLE_HORN));
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_gilneas_horn_of_taldoren::HandleSendEvent, EFFECT_0, SPELL_EFFECT_SEND_EVENT);
+    }
+
+private:
+    struct TobiasOutCheck
+    {
+        bool operator()(Creature* creature) const
+        {
+            return creature->GetEntry() == NPC_TOBIAS_MISTMANTLE_HORN && creature->IsAlive()
+                && creature->GetExactDist2d(&TobiasHornPos) <= TobiasHornSearchRadius;
+        }
+    };
+
+    // Searched round his spot, not round the player, who may be far off.
+    static Creature* FindTobias(Unit* caster)
+    {
+        Creature* tobias = nullptr;
+        TobiasOutCheck check;
+        Trinity::CreatureSearcher<TobiasOutCheck> searcher(caster, tobias, check);
+        Cell::VisitGridObjects(TobiasHornPos.GetPositionX(), TobiasHornPos.GetPositionY(), caster->GetMap(), searcher, TobiasHornSearchRadius);
+        return tobias;
+    }
+};
+
+// 71008 - Summon Tal'doren Tracker
+// The target type alone puts the tracker 1 yd beside its ranger; it belongs anywhere in the
+// spell's 50 yd radius, facing its ranger.
+class spell_gilneas_summon_taldoren_tracker : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_summon_taldoren_tracker);
+
+    void SetDest(SpellDestination& dest)
+    {
+        Unit* caster = GetCaster();
+        Position pos = caster->GetRandomPoint(*caster, TrackerSummonRadius);
+        pos.SetOrientation(pos.GetAngle(caster));
+        dest.Relocate(pos);
+    }
+
+    void Register() override
+    {
+        OnDestinationTargetSelect += SpellDestinationTargetSelectFn(spell_gilneas_summon_taldoren_tracker::SetDest, EFFECT_0, TARGET_DEST_CASTER_SUMMON);
+    }
+};
+
 void AddSC_gilneas_c3()
 {
     RegisterCreatureAI(npc_gilneas_crash_survivor);
@@ -1280,4 +1589,8 @@ void AddSC_gilneas_c3()
     RegisterSpellScript(spell_gilneas_belysras_talisman);
     RegisterCreatureAI(npc_gilneas_tobias_doorstep);
     RegisterSpellScript(spell_gilneas_summon_tobias);
+    RegisterCreatureAI(npc_gilneas_tobias_horn);
+    RegisterCreatureAI(npc_gilneas_taldoren_tracker);
+    RegisterSpellScript(spell_gilneas_horn_of_taldoren);
+    RegisterSpellScript(spell_gilneas_summon_taldoren_tracker);
 }

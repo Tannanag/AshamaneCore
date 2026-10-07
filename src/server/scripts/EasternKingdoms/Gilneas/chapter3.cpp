@@ -1974,6 +1974,15 @@ struct npc_gilneas_tempests_reach_watch : public ScriptedAI
         _scheduler.CancelAll();
     }
 
+    // Players and their pets only. Genn, Godfrey and Lord Hewell stand among the posts in a
+    // faction the watch is hostile to; anything of theirs that moves (the Godfrey of the
+    // turn-in scene) would otherwise start a fight on sight.
+    void MoveInLineOfSight(Unit* who) override
+    {
+        if (who->GetCharmerOrOwnerPlayerOrPlayerItself())
+            ScriptedAI::MoveInLineOfSight(who);
+    }
+
     void EnterCombat(Unit* /*who*/) override
     {
         if (me->GetEntry() != NPC_TEMPESTS_REACH_WATCHMAN)
@@ -2073,6 +2082,9 @@ struct npc_gilneas_tempests_reach_genn : public ScriptedAI
 {
     npc_gilneas_tempests_reach_genn(Creature* creature) : ScriptedAI(creature) { }
 
+    // The watch is hostile to his faction; he does not go for them on sight.
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+
     void sQuestReward(Player* player, Quest const* quest, uint32 /*opt*/) override
     {
         if (quest->GetQuestId() != QUEST_BETRAYAL_AT_TEMPESTS_REACH)
@@ -2105,8 +2117,9 @@ struct npc_gilneas_tempests_reach_godfrey : public ScriptedAI
 
     void IsSummonedBy(Unit* /*summoner*/) override
     {
+        // He runs through the watch's posts, and they are hostile to his faction.
         me->SetReactState(REACT_PASSIVE);
-        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
 
         _scheduler.Schedule(GodfreySoonerDieMs, [this](TaskContext /*context*/)
         {

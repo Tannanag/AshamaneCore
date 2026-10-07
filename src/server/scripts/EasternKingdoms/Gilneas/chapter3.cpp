@@ -2030,6 +2030,131 @@ private:
     TaskScheduler _scheduler;
 };
 
+/*######
+## Quest 24592 - Betrayal at Tempest's Reach: the turn-in, phase 186
+######*/
+
+// Handing the quest in to King Genn Greymane: Genn tells Godfrey it is over, Godfrey answers that
+// he would sooner die, runs to the cliff edge south of them and leaps off it, out of sight below.
+// The standing Godfrey is in phase 196, which the player holds only until the quest is rewarded
+// (phase_area + conditions), so he is gone for this player the moment the quest is handed in; the
+// Godfrey who runs is a summon of Genn's on the same spot, in 186, and despawns on landing.
+// The Watchmen turn friendly through 61899 Force Reaction 1 (spell_area), not through this script.
+enum BetrayalAtTempestsReach
+{
+    QUEST_BETRAYAL_AT_TEMPESTS_REACH    = 24592,
+    NPC_LORD_GODFREY_TEMPESTS_REACH     = 37875,
+
+    SAY_GENN_ITS_OVER                   = 0,
+    SAY_GODFREY_SOONER_DIE              = 0,
+
+    POINT_GODFREY_CLIFF_EDGE            = 1,
+    POINT_GODFREY_LEAP                  = 2
+};
+
+Position const GodfreyStandPos          = { -2041.35f, 979.016f, 70.1487f, 4.328f };
+std::array<Position, 2> const GodfreyCliffPath = { {
+    { -2050.9949f, 953.2934f, 70.03726f },
+    { -2053.5886f, 941.73956f, 69.98788f }
+} };
+Position const GodfreyLeapPos           = { -2054.75f, 893.833f, 19.1086f };
+// 69.9 yd in 2913 ms with a 15 yd arc: speedZ = sqrt(2 * gravity * 15).
+float const GodfreyLeapSpeedXY          = 23.99f;
+float const GodfreyLeapSpeedZ           = 24.06f;
+
+Milliseconds const GennSecondTalkMs(9330);
+Milliseconds const GodfreySoonerDieMs(4500);
+Milliseconds const GodfreyRunMs(8600);
+Milliseconds const GodfreyLandedDespawnMs(250);
+// Only a fallback: he is gone 17 s in when the leap lands.
+Milliseconds const GodfreyWatchdogMs(25000);
+
+struct npc_gilneas_tempests_reach_genn : public ScriptedAI
+{
+    npc_gilneas_tempests_reach_genn(Creature* creature) : ScriptedAI(creature) { }
+
+    void sQuestReward(Player* player, Quest const* quest, uint32 /*opt*/) override
+    {
+        if (quest->GetQuestId() != QUEST_BETRAYAL_AT_TEMPESTS_REACH)
+            return;
+
+        Talk(SAY_GENN_ITS_OVER, player);
+        if (!me->SummonCreature(NPC_LORD_GODFREY_TEMPESTS_REACH, GodfreyStandPos, TEMPSUMMON_MANUAL_DESPAWN))
+            TC_LOG_ERROR("scripts", "npc_gilneas_tempests_reach_genn: could not summon Lord Godfrey %u",
+                uint32(NPC_LORD_GODFREY_TEMPESTS_REACH));
+
+        _scheduler.Schedule(GennSecondTalkMs, [this](TaskContext /*context*/)
+        {
+            me->HandleEmoteCommand(EMOTE_ONESHOT_TALK);
+        });
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+    }
+
+private:
+    TaskScheduler _scheduler;
+};
+
+// The template is shared with the standing Godfrey, who does nothing.
+struct npc_gilneas_tempests_reach_godfrey : public ScriptedAI
+{
+    npc_gilneas_tempests_reach_godfrey(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* /*summoner*/) override
+    {
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC);
+
+        _scheduler.Schedule(GodfreySoonerDieMs, [this](TaskContext /*context*/)
+        {
+            Talk(SAY_GODFREY_SOONER_DIE);
+        });
+        _scheduler.Schedule(GodfreyRunMs, [this](TaskContext /*context*/)
+        {
+            // MoveSmoothPath overwrites the first point with the mover's own position.
+            std::vector<Position> path;
+            path.push_back(me->GetPosition());
+            path.insert(path.end(), GodfreyCliffPath.begin(), GodfreyCliffPath.end());
+
+            me->SetWalk(false);
+            me->GetMotionMaster()->MoveSmoothPath(POINT_GODFREY_CLIFF_EDGE, path.data(), path.size(), false);
+        });
+        _scheduler.Schedule(GodfreyWatchdogMs, [this](TaskContext /*context*/)
+        {
+            me->DespawnOrUnsummon();
+        });
+    }
+
+    // A jump informs even when cut short, and from inside MotionMaster: act on it a tick later.
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type != EFFECT_MOTION_TYPE || !me->IsSummon())
+            return;
+
+        if (id == POINT_GODFREY_CLIFF_EDGE)
+            _scheduler.Schedule(Milliseconds(0), [this](TaskContext /*context*/)
+            {
+                me->GetMotionMaster()->MoveJump(GodfreyLeapPos, GodfreyLeapSpeedXY, GodfreyLeapSpeedZ, POINT_GODFREY_LEAP);
+            });
+        else if (id == POINT_GODFREY_LEAP)
+            _scheduler.Schedule(GodfreyLandedDespawnMs, [this](TaskContext /*context*/)
+            {
+                me->DespawnOrUnsummon();
+            });
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+    }
+
+private:
+    TaskScheduler _scheduler;
+};
+
 void AddSC_gilneas_c3()
 {
     RegisterCreatureAI(npc_gilneas_crash_survivor);
@@ -2053,4 +2178,6 @@ void AddSC_gilneas_c3()
     RegisterCreatureAI(npc_gilneas_taldoren_godfrey);
     RegisterCreatureAI(npc_gilneas_taldoren_genn);
     RegisterCreatureAI(npc_gilneas_tempests_reach_watch);
+    RegisterCreatureAI(npc_gilneas_tempests_reach_genn);
+    RegisterCreatureAI(npc_gilneas_tempests_reach_godfrey);
 }

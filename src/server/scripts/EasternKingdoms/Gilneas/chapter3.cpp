@@ -2155,6 +2155,219 @@ private:
     TaskScheduler _scheduler;
 };
 
+/*######
+## Quest 24575 - Liberation Day: the slavedrivers, the slaves and their Ball and Chains, phase 186
+######*/
+
+// Each Enslaved Villager in the mine works beside its own Ball and Chain, about a yard away; the
+// nearest other villager is more than 15 yd off. A Slaver's Key opens the chain (lock 1851): the
+// core credits the objective and casts Rescue Enslaved Villager 70354 from the chain, which finds
+// the villager through its conditions row. From that hit the villager stops working, says its
+// line after 2 s, runs about 8 yd off in a random direction 6.6 s after it was freed, and is gone
+// the moment it gets there, back 31 s later. The chain fades 1.05 s after it opens and is gone
+// 0.15 s later, back 36 s after that, about a second before its villager.
+// The chain's template carries GO_FLAG_NODESPAWN in its addon, so the core's own deactivation
+// sends no despawn and leaves the timing to the script. The object loads as NODESPAWN anyway
+// (neither consumable nor noDamageImmune), so SetLootState cannot hide it: SetRespawnTime does.
+enum LiberationDay
+{
+    SPELL_RESCUE_ENSLAVED_VILLAGER  = 70354,
+    SPELL_SKULL_CRACK               = 3551,
+
+    SAY_VILLAGER_FREED              = 0,
+    SAY_SLAVEDRIVER_DRIVE           = 0,
+
+    POINT_VILLAGER_RUN              = 1,
+
+    TASK_GROUP_SLAVEDRIVER_IDLE     = 1
+};
+
+Milliseconds const VillagerStopWorkMs   = Milliseconds(300);
+Milliseconds const VillagerSayMs        = Milliseconds(2000);
+Milliseconds const VillagerRunMs        = Milliseconds(6600);
+Milliseconds const VillagerArriveMs     = Milliseconds(100);
+// Only a fallback: the run is 2 s at most.
+Milliseconds const VillagerWatchdogMs   = Milliseconds(3000);
+Seconds const VillagerRespawn           = Seconds(31);
+float const VillagerRunDist             = 8.0f;
+// A run cut shorter than this by a wall is tried in another direction.
+float const VillagerRunMinDist          = 4.0f;
+uint8 const VillagerRunTries            = 8;
+
+Milliseconds const ChainFadeMs          = Milliseconds(1050);
+Milliseconds const ChainGoneMs          = Milliseconds(1200);
+int32 const ChainRespawnSecs            = 36;
+
+// A slavedriver on a post points at the workers every 60-90 s, and about one time in fifteen
+// yells at them as he does; one walking a route does neither.
+uint32 const SlavedriverYellChance      = 15;
+
+struct npc_gilneas_enslaved_villager : public ScriptedAI
+{
+    npc_gilneas_enslaved_villager(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        _scheduler.CancelAll();
+        _freed = false;
+    }
+
+    void SpellHit(Unit* /*caster*/, SpellInfo const* spell) override
+    {
+        if (spell->Id != SPELL_RESCUE_ENSLAVED_VILLAGER || _freed)
+            return;
+
+        _freed = true;
+        _scheduler.Schedule(VillagerStopWorkMs, [this](TaskContext /*context*/)
+        {
+            me->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_ONESHOT_NONE);
+        });
+        _scheduler.Schedule(VillagerSayMs, [this](TaskContext /*context*/)
+        {
+            Talk(SAY_VILLAGER_FREED);
+        });
+        _scheduler.Schedule(VillagerRunMs, [this](TaskContext /*context*/)
+        {
+            me->SetWalk(false);
+            me->GetMotionMaster()->MovePoint(POINT_VILLAGER_RUN, RunDestination(), false);
+            _scheduler.Schedule(VillagerWatchdogMs, [this](TaskContext /*context*/)
+            {
+                me->DespawnOrUnsummon(0, VillagerRespawn);
+            });
+        });
+    }
+
+    // Despawning from inside MotionMaster is not safe: leave it to the next update.
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type != POINT_MOTION_TYPE || id != POINT_VILLAGER_RUN || !_freed)
+            return;
+
+        _scheduler.CancelAll();
+        _scheduler.Schedule(VillagerArriveMs, [this](TaskContext /*context*/)
+        {
+            me->DespawnOrUnsummon(0, VillagerRespawn);
+        });
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+    }
+
+private:
+    // Pathfinding is off here, so the point is stopped short of the mine walls by line of sight.
+    Position RunDestination()
+    {
+        Position best = me->GetPosition();
+        for (uint8 i = 0; i < VillagerRunTries; ++i)
+        {
+            Position dest = me->GetFirstCollisionPosition(VillagerRunDist, frand(0.0f, 2.0f * float(M_PI)));
+            if (me->GetExactDist2d(&dest) > me->GetExactDist2d(&best))
+                best = dest;
+            if (me->GetExactDist2d(&best) >= VillagerRunMinDist)
+                break;
+        }
+        return best;
+    }
+
+    TaskScheduler _scheduler;
+    bool _freed = false;
+};
+
+struct go_gilneas_ball_and_chain : public GameObjectAI
+{
+    go_gilneas_ball_and_chain(GameObject* go) : GameObjectAI(go) { }
+
+    // A second key on a chain already opened would only be wasted.
+    bool GossipHello(Player* /*player*/, bool /*reportUse*/) override
+    {
+        return _opened;
+    }
+
+    void OnStateChanged(uint32 state, Unit* /*unit*/) override
+    {
+        if (state != GO_ACTIVATED || _opened)
+            return;
+
+        _opened = true;
+        _scheduler.Schedule(ChainFadeMs, [this](TaskContext /*context*/)
+        {
+            go->SendGameObjectDespawn();
+        });
+        _scheduler.Schedule(ChainGoneMs, [this](TaskContext /*context*/)
+        {
+            // The NODESPAWN return leaves the chain in GO_JUST_DEACTIVATED, and only GO_READY
+            // counts a respawn timer down.
+            go->SetLootState(GO_READY);
+            go->SetRespawnTime(ChainRespawnSecs);
+            go->UpdateObjectVisibility();
+            _opened = false;
+        });
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+    }
+
+private:
+    TaskScheduler _scheduler;
+    bool _opened = false;
+};
+
+struct npc_gilneas_forsaken_slavedriver : public ScriptedAI
+{
+    npc_gilneas_forsaken_slavedriver(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        _scheduler.CancelAll();
+
+        if (me->GetDefaultMovementType() == WAYPOINT_MOTION_TYPE)
+            return;
+
+        _scheduler.Schedule(Seconds(0), Seconds(90), TASK_GROUP_SLAVEDRIVER_IDLE, [this](TaskContext context)
+        {
+            if (!me->isMoving())
+            {
+                if (urand(1, SlavedriverYellChance) == 1)
+                    Talk(SAY_SLAVEDRIVER_DRIVE);
+                else
+                    me->HandleEmoteCommand(EMOTE_ONESHOT_POINT);
+            }
+            context.Repeat(Seconds(60), Seconds(90));
+        });
+    }
+
+    void EnterCombat(Unit* /*who*/) override
+    {
+        _scheduler.CancelGroup(TASK_GROUP_SLAVEDRIVER_IDLE);
+        _scheduler.Schedule(Seconds(5), Seconds(8), [this](TaskContext context)
+        {
+            DoCastVictim(SPELL_SKULL_CRACK);
+            context.Repeat(Seconds(12), Seconds(15));
+        });
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+        {
+            _scheduler.Update(diff);
+            return;
+        }
+
+        if (!me->HasUnitState(UNIT_STATE_CASTING))
+            _scheduler.Update(diff);
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    TaskScheduler _scheduler;
+};
+
 void AddSC_gilneas_c3()
 {
     RegisterCreatureAI(npc_gilneas_crash_survivor);
@@ -2180,4 +2393,7 @@ void AddSC_gilneas_c3()
     RegisterCreatureAI(npc_gilneas_tempests_reach_watch);
     RegisterCreatureAI(npc_gilneas_tempests_reach_genn);
     RegisterCreatureAI(npc_gilneas_tempests_reach_godfrey);
+    RegisterCreatureAI(npc_gilneas_enslaved_villager);
+    RegisterGameObjectAI(go_gilneas_ball_and_chain);
+    RegisterCreatureAI(npc_gilneas_forsaken_slavedriver);
 }

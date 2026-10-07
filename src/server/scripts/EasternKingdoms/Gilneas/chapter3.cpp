@@ -18,6 +18,7 @@
 #include "gilneas.h"
 #include "ScriptMgr.h"
 #include "CellImpl.h"
+#include "CreatureGroups.h"
 #include "CreatureTextMgr.h"
 #include "GameObject.h"
 #include "GameObjectAI.h"
@@ -1937,6 +1938,98 @@ struct npc_gilneas_taldoren_genn : public npc_gilneas_taldoren_reunion
     }
 };
 
+/*######
+## Quest 24592 - Betrayal at Tempest's Reach: the watchmen and their mastiffs, phase 186
+######*/
+
+// A watchman and the Mountain Mastiff beside him are one pair: a creature_formations group with
+// the watchman leading, walking his beat or standing his post. A pair comes back as a pair.
+// Neither half respawns while the other is still alive (the dog does not turn up alone beside a
+// watchman halfway along his beat), and whichever half respawns first brings its dead partner
+// back with it, each on its own spawn point. A watchman or mastiff with no formation row is a
+// lone creature and respawns on its own timer.
+enum TempestsReachWatch
+{
+    NPC_TEMPESTS_REACH_WATCHMAN     = 37716,
+    SPELL_FISTICUFFS                = 75356
+};
+
+struct npc_gilneas_tempests_reach_watch : public ScriptedAI
+{
+    npc_gilneas_tempests_reach_watch(Creature* creature) : ScriptedAI(creature)
+    {
+        // The formation table is loaded once at startup; the partners never change.
+        CreatureGroupInfoType const& groups = sFormationMgr->CreatureGroupMap;
+        auto own = groups.find(me->GetSpawnId());
+        if (!me->GetSpawnId() || own == groups.end())
+            return;
+
+        for (auto const& member : groups)
+            if (member.first != me->GetSpawnId() && member.second->leaderGUID == own->second->leaderGUID)
+                _partners.push_back(member.first);
+    }
+
+    void Reset() override
+    {
+        _scheduler.CancelAll();
+    }
+
+    void EnterCombat(Unit* /*who*/) override
+    {
+        if (me->GetEntry() != NPC_TEMPESTS_REACH_WATCHMAN)
+            return;
+
+        _scheduler.Schedule(Seconds(2), Seconds(10), [this](TaskContext context)
+        {
+            DoCastVictim(SPELL_FISTICUFFS);
+            context.Repeat(Seconds(8), Seconds(12));
+        });
+    }
+
+    bool CanRespawn() override
+    {
+        for (Creature* partner : Partners())
+            if (partner->IsAlive())
+                return false;
+        return true;
+    }
+
+    void JustRespawned() override
+    {
+        for (Creature* partner : Partners())
+            if (!partner->IsAlive())
+                partner->Respawn(true);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        if (!me->HasUnitState(UNIT_STATE_CASTING))
+            _scheduler.Update(diff);
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    // A partner in a grid nobody has loaded is not found, and does not hold this one back.
+    std::vector<Creature*> Partners() const
+    {
+        std::vector<Creature*> found;
+        for (ObjectGuid::LowType spawnId : _partners)
+        {
+            auto bounds = me->GetMap()->GetCreatureBySpawnIdStore().equal_range(spawnId);
+            for (auto itr = bounds.first; itr != bounds.second; ++itr)
+                found.push_back(itr->second);
+        }
+        return found;
+    }
+
+    std::vector<ObjectGuid::LowType> _partners;
+    TaskScheduler _scheduler;
+};
+
 void AddSC_gilneas_c3()
 {
     RegisterCreatureAI(npc_gilneas_crash_survivor);
@@ -1959,4 +2052,5 @@ void AddSC_gilneas_c3()
     RegisterCreatureAI(npc_gilneas_taldoren_lorna);
     RegisterCreatureAI(npc_gilneas_taldoren_godfrey);
     RegisterCreatureAI(npc_gilneas_taldoren_genn);
+    RegisterCreatureAI(npc_gilneas_tempests_reach_watch);
 }

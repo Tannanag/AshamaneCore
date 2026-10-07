@@ -1655,6 +1655,288 @@ private:
     }
 };
 
+/*######
+## Quest 24593 - Neither Human Nor Beast: the turn-in, phase 186
+######*/
+
+// Lord Darius Crowley's reward spell 72829 makes the player cast Tal'doren Master 72777, which
+// summons Lorna Crowley, Lord Godfrey and King Genn Greymane on the three triggers at the west
+// entrance (a condition pins each summon to its own trigger) and teaches Two Forms. Lorna runs in
+// to her father, Godfrey and Genn walk in behind her; Godfrey orders Crowley into the king's army,
+// Genn takes his worgen form and comes as an equal, and Crowley pledges his men. Each of the three
+// plays its part on its own clock from the summon and has Crowley answer it; all three are gone
+// 69-75 s in, where they stand.
+enum NeitherHumanNorBeastTurnIn
+{
+    SPELL_WORGEN_COMBAT_TRANSFORM_FX    = 81768,
+    SPELL_WORGEN_TRANSFORM              = 81908,
+
+    DISPLAY_GENN_WORGEN                 = 31177,
+
+    SAY_LORNA_FATHER                    = 0,
+    SAY_GODFREY_BOUND_BY_LAW            = 0,
+    SAY_GODFREY_IMPOSSIBLE              = 1,
+    SAY_GENN_AS_AN_EQUAL                = 0,
+    SAY_GENN_IT_IS_DECIDED              = 1,
+    SAY_CROWLEY_LORNA                   = 1,
+    SAY_CROWLEY_THIS_TOAD               = 2,
+    SAY_CROWLEY_AYE_GENN                = 3,
+
+    POINT_TALDOREN_ARRIVE               = 1,
+    POINT_TALDOREN_TO_CROWLEY           = 2
+};
+
+std::array<Position, 4> const LornaArrivePath =
+{ {
+    { -2102.981f, 1281.426f, -83.874f },
+    { -2096.678f, 1278.391f, -84.082f },
+    { -2091.275f, 1275.789f, -84.336f },
+    { -2089.681f, 1275.028f, -84.591f }
+} };
+std::array<Position, 7> const LornaToCrowleyPath =
+{ {
+    { -2087.435f, 1275.572f, -84.503f },
+    { -2085.435f, 1275.822f, -85.003f },
+    { -2083.435f, 1276.072f, -85.003f },
+    { -2081.435f, 1276.322f, -85.253f },
+    { -2079.685f, 1276.572f, -85.253f },
+    { -2075.935f, 1277.072f, -85.003f },
+    { -2071.688f, 1277.616f, -85.414f }
+} };
+std::array<Position, 25> const GodfreyArrivePath =
+{ {
+    { -2116.842f, 1290.467f, -81.457f },
+    { -2115.854f, 1290.621f, -81.890f },
+    { -2114.877f, 1290.772f, -82.470f },
+    { -2113.982f, 1290.324f, -82.660f },
+    { -2113.088f, 1289.877f, -83.028f },
+    { -2112.193f, 1289.430f, -83.200f },
+    { -2111.299f, 1288.982f, -83.477f },
+    { -2108.615f, 1287.641f, -83.848f },
+    { -2100.000f, 1283.333f, -83.920f },
+    { -2095.834f, 1282.813f, -83.918f },
+    { -2094.791f, 1282.292f, -83.932f },
+    { -2094.084f, 1281.585f, -83.763f },
+    { -2093.750f, 1281.250f, -83.831f },
+    { -2092.188f, 1281.250f, -83.798f },
+    { -2091.666f, 1281.250f, -83.798f },
+    { -2089.584f, 1281.250f, -83.646f },
+    { -2088.690f, 1281.697f, -83.412f },
+    { -2087.500f, 1282.292f, -83.473f },
+    { -2085.559f, 1281.808f, -83.690f },
+    { -2083.617f, 1281.323f, -84.063f },
+    { -2083.334f, 1281.250f, -84.371f },
+    { -2082.522f, 1280.666f, -84.614f },
+    { -2081.709f, 1280.082f, -85.163f },
+    { -2080.897f, 1279.498f, -85.405f },
+    { -2080.084f, 1278.914f, -85.828f }
+} };
+std::array<Position, 22> const GennArrivePath =
+{ {
+    { -2116.418f, 1291.036f, -82.115f },
+    { -2115.645f, 1290.402f, -81.890f },
+    { -2114.871f, 1289.769f, -82.305f },
+    { -2114.098f, 1289.135f, -82.508f },
+    { -2113.324f, 1288.501f, -82.725f },
+    { -2111.777f, 1287.233f, -82.961f },
+    { -2110.231f, 1285.966f, -83.483f },
+    { -2107.137f, 1283.431f, -83.701f },
+    { -2105.590f, 1282.163f, -83.479f },
+    { -2101.723f, 1278.994f, -83.655f },
+    { -2097.508f, 1275.541f, -83.500f },
+    { -2095.167f, 1274.059f, -83.402f },
+    { -2094.167f, 1274.059f, -83.402f },
+    { -2092.167f, 1273.809f, -83.652f },
+    { -2091.167f, 1273.809f, -83.902f },
+    { -2090.167f, 1273.809f, -84.152f },
+    { -2088.167f, 1273.559f, -84.402f },
+    { -2087.417f, 1273.559f, -84.402f },
+    { -2086.417f, 1273.559f, -84.652f },
+    { -2083.417f, 1273.309f, -84.902f },
+    { -2081.417f, 1273.059f, -85.152f },
+    { -2077.325f, 1272.576f, -85.305f }
+} };
+// Godfrey covers his longer way in as long as Genn takes over his.
+float const GodfreyArriveSpeed          = 2.91f;
+float const TaldorenCrowleySearchRange  = 40.0f;
+Milliseconds const LornaFatherMs(2840);
+Milliseconds const CrowleyLornaMs(4080);
+Milliseconds const LornaToCrowleyMs(7320);
+Milliseconds const GodfreyBoundByLawMs(15000);
+Milliseconds const CrowleyThisToadMs(28380);
+Milliseconds const GennTransformMs(34840);
+Milliseconds const GodfreyImpossibleMs(42540);
+Milliseconds const CrowleyAyeGennMs(44150);
+Milliseconds const GennItIsDecidedMs(55500);
+Milliseconds const GennDespawnMs(68620);
+Milliseconds const GodfreyDespawnMs(72890);
+Milliseconds const LornaDespawnMs(75320);
+
+struct npc_gilneas_taldoren_reunion : public ScriptedAI
+{
+    npc_gilneas_taldoren_reunion(Creature* creature) : ScriptedAI(creature)
+    {
+        me->SetReactState(REACT_PASSIVE);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+    }
+
+protected:
+    Player* GetPlayer() const
+    {
+        return ObjectAccessor::GetPlayer(*me, _player);
+    }
+
+    Creature* GetCrowley() const
+    {
+        Creature* crowley = me->FindNearestCreature(NPC_LORD_DARIUS_CROWLEY, TaldorenCrowleySearchRange);
+        if (!crowley)
+            TC_LOG_ERROR("scripts", "npc_gilneas_taldoren_reunion: no Lord Darius Crowley %u within %.0f yd of %u",
+                uint32(NPC_LORD_DARIUS_CROWLEY), TaldorenCrowleySearchRange, me->GetEntry());
+        return crowley;
+    }
+
+    void CrowleySay(uint8 group) const
+    {
+        if (Creature* crowley = GetCrowley())
+            sCreatureTextMgr->SendChat(crowley, group, GetPlayer());
+    }
+
+    void FaceCrowley()
+    {
+        if (Creature* crowley = GetCrowley())
+            me->SetFacingToObject(crowley);
+    }
+
+    template<size_t N>
+    void MoveAlong(uint32 pointId, std::array<Position, N> const& route, bool walk)
+    {
+        // MoveSmoothPath overwrites the first point with the mover's own position.
+        std::vector<Position> path;
+        path.reserve(N + 1);
+        path.push_back(me->GetPosition());
+        path.insert(path.end(), route.begin(), route.end());
+
+        me->SetWalk(walk);
+        me->GetMotionMaster()->MoveSmoothPath(pointId, path.data(), path.size(), walk);
+    }
+
+    void ScheduleDespawn(Milliseconds delay)
+    {
+        _scheduler.Schedule(delay, [this](TaskContext /*context*/)
+        {
+            me->DespawnOrUnsummon();
+        });
+    }
+
+    TaskScheduler _scheduler;
+    ObjectGuid _player;
+};
+
+struct npc_gilneas_taldoren_lorna : public npc_gilneas_taldoren_reunion
+{
+    npc_gilneas_taldoren_lorna(Creature* creature) : npc_gilneas_taldoren_reunion(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        if (!summoner->IsPlayer())
+            return;
+
+        _player = summoner->GetGUID();
+        MoveAlong(POINT_TALDOREN_ARRIVE, LornaArrivePath, false);
+
+        _scheduler.Schedule(LornaFatherMs, [this](TaskContext /*context*/)
+        {
+            Talk(SAY_LORNA_FATHER, GetPlayer());
+        });
+        _scheduler.Schedule(CrowleyLornaMs, [this](TaskContext /*context*/)
+        {
+            CrowleySay(SAY_CROWLEY_LORNA);
+        });
+        _scheduler.Schedule(LornaToCrowleyMs, [this](TaskContext /*context*/)
+        {
+            MoveAlong(POINT_TALDOREN_TO_CROWLEY, LornaToCrowleyPath, false);
+        });
+        ScheduleDespawn(LornaDespawnMs);
+    }
+};
+
+struct npc_gilneas_taldoren_godfrey : public npc_gilneas_taldoren_reunion
+{
+    npc_gilneas_taldoren_godfrey(Creature* creature) : npc_gilneas_taldoren_reunion(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        if (!summoner->IsPlayer())
+            return;
+
+        _player = summoner->GetGUID();
+        me->SetSpeed(MOVE_WALK, GodfreyArriveSpeed);
+        MoveAlong(POINT_TALDOREN_ARRIVE, GodfreyArrivePath, true);
+
+        _scheduler.Schedule(GodfreyBoundByLawMs, [this](TaskContext /*context*/)
+        {
+            Talk(SAY_GODFREY_BOUND_BY_LAW, GetPlayer());
+        });
+        _scheduler.Schedule(CrowleyThisToadMs, [this](TaskContext /*context*/)
+        {
+            CrowleySay(SAY_CROWLEY_THIS_TOAD);
+        });
+        _scheduler.Schedule(GodfreyImpossibleMs, [this](TaskContext /*context*/)
+        {
+            Talk(SAY_GODFREY_IMPOSSIBLE, GetPlayer());
+        });
+        ScheduleDespawn(GodfreyDespawnMs);
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type == EFFECT_MOTION_TYPE && id == POINT_TALDOREN_ARRIVE)
+            FaceCrowley();
+    }
+};
+
+struct npc_gilneas_taldoren_genn : public npc_gilneas_taldoren_reunion
+{
+    npc_gilneas_taldoren_genn(Creature* creature) : npc_gilneas_taldoren_reunion(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        if (!summoner->IsPlayer())
+            return;
+
+        _player = summoner->GetGUID();
+        MoveAlong(POINT_TALDOREN_ARRIVE, GennArrivePath, true);
+
+        _scheduler.Schedule(GennTransformMs, [this](TaskContext /*context*/)
+        {
+            DoCastSelf(SPELL_WORGEN_COMBAT_TRANSFORM_FX);
+            DoCastSelf(SPELL_WORGEN_TRANSFORM);
+            me->SetDisplayId(DISPLAY_GENN_WORGEN);
+            me->SetNativeDisplayId(DISPLAY_GENN_WORGEN);
+            Talk(SAY_GENN_AS_AN_EQUAL, GetPlayer());
+        });
+        _scheduler.Schedule(CrowleyAyeGennMs, [this](TaskContext /*context*/)
+        {
+            CrowleySay(SAY_CROWLEY_AYE_GENN);
+        });
+        _scheduler.Schedule(GennItIsDecidedMs, [this](TaskContext /*context*/)
+        {
+            Talk(SAY_GENN_IT_IS_DECIDED, GetPlayer());
+        });
+        ScheduleDespawn(GennDespawnMs);
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type == EFFECT_MOTION_TYPE && id == POINT_TALDOREN_ARRIVE)
+            FaceCrowley();
+    }
+};
+
 void AddSC_gilneas_c3()
 {
     RegisterCreatureAI(npc_gilneas_crash_survivor);
@@ -1674,4 +1956,7 @@ void AddSC_gilneas_c3()
     RegisterSpellScript(spell_gilneas_horn_of_taldoren);
     RegisterSpellScript(spell_gilneas_summon_taldoren_tracker);
     RegisterGameObjectAI(go_gilneas_taldoren_well);
+    RegisterCreatureAI(npc_gilneas_taldoren_lorna);
+    RegisterCreatureAI(npc_gilneas_taldoren_godfrey);
+    RegisterCreatureAI(npc_gilneas_taldoren_genn);
 }

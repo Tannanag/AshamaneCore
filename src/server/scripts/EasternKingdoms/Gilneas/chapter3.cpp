@@ -2182,6 +2182,9 @@ private:
 // The chain's template carries GO_FLAG_NODESPAWN in its addon, so the core's own deactivation
 // sends no despawn and leaves the timing to the script. The object loads as NODESPAWN anyway
 // (neither consumable nor noDamageImmune), so SetLootState cannot hide it: SetRespawnTime does.
+// The addon also carries GO_FLAG_LOCKED: the client casts the key's Opening 3366 only at a locked
+// object, and without the flag a click does nothing. The lock comes off when the chain opens and
+// goes back on once it is hidden, so it returns locked.
 enum LiberationDay
 {
     SPELL_RESCUE_ENSLAVED_VILLAGER  = 70354,
@@ -2304,6 +2307,7 @@ struct go_gilneas_ball_and_chain : public GameObjectAI
             return;
 
         _opened = true;
+        go->RemoveFlag(GAMEOBJECT_FLAGS, GO_FLAG_LOCKED);
         _scheduler.Schedule(ChainFadeMs, [this](TaskContext /*context*/)
         {
             go->SendGameObjectDespawn();
@@ -2315,6 +2319,7 @@ struct go_gilneas_ball_and_chain : public GameObjectAI
             go->SetLootState(GO_READY);
             go->SetRespawnTime(ChainRespawnSecs);
             go->UpdateObjectVisibility();
+            go->SetFlag(GAMEOBJECT_FLAGS, GO_FLAG_LOCKED);
             _opened = false;
         });
     }

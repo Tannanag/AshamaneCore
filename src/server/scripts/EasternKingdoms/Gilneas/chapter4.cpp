@@ -17,17 +17,21 @@
 
 #include "gilneas.h"
 #include "ScriptMgr.h"
+#include "Containers.h"
 #include "DB2Stores.h"
 #include "Log.h"
 #include "Map.h"
 #include "MotionMaster.h"
+#include "MoveSplineInit.h"
 #include "ObjectAccessor.h"
+#include "PassiveAI.h"
 #include "Player.h"
 #include "QuestDef.h"
 #include "ScriptedCreature.h"
 #include "SpellAuraEffects.h"
 #include "SpellScript.h"
 #include "TemporarySummon.h"
+#include "Vehicle.h"
 
 /*######
 ## Quest 24904 - The Battle for Gilneas City: Prince Liam's speech at the Livery Outpost gate, phase 187
@@ -868,6 +872,69 @@ private:
 };
 
 /*######
+## Quest 24904 - The Battle for Gilneas City: Gorerot in the Military District, phase 187 (ids shared with the worgen)
+######*/
+
+enum BattleGorerot
+{
+    NPC_GOREROT                         = 38331,
+    NPC_CROWLEY_GOREROT                 = 38415,
+
+    SPELL_GOREROT_SMASH                 = 71774,
+    SPELL_GOREROT_THUNDERCLAP           = 8078,
+    SPELL_CROWLEY_TAUNT                 = 37548,
+    SPELL_CROWLEY_SLICE_AND_DICE        = 6434,
+    SPELL_CROWLEY_INTERCEPT             = 58769,
+    SPELL_CROWLEY_FERAL_LEAP            = 71921,
+
+    SAY_CROWLEY_TOO_STRONG              = 0,
+    SAY_CROWLEY_JOIN_LIAM               = 1,
+
+    ACTION_GOREROT_DIED                 = 1,
+    ACTION_GOREROT_RESET                = 2,
+    ACTION_SQUAD_LEAVE                  = 3,
+    DATA_GOREROT                        = 1,
+
+    POINT_GOREROT_HELPER_ARRIVED        = 10,
+    POINT_CROWLEY_LEDGE                 = 11,
+    POINT_CROWLEY_FERAL_LEAP            = 12,
+    POINT_CROWLEY_GONE                  = 13
+};
+
+// Crowley and his squad come in from the West end of the Military District and run the street up to
+// where Gorerot stands; after the kill Crowley goes back the same way.
+Position const CrowleySpawnPos          = { -1794.38f, 1321.13f, 19.82f, 0.720f };
+std::array<Position, 6> const GorerotHelperPath = { {
+    { -1772.70f, 1334.20f, 19.90f },
+    { -1750.48f, 1358.96f, 19.88f },
+    { -1742.46f, 1369.84f, 19.95f },
+    { -1741.34f, 1377.29f, 20.04f },
+    { -1728.88f, 1391.37f, 21.02f },
+    { -1708.81f, 1412.37f, 21.67f }
+} };
+float const GorerotHelperRunSpeed       = 7.2f;
+uint32 const GorerotHelperCheckMs       = 1000;
+
+// From the summoner's position along GorerotHelperPath (or back along it), at a run.
+void RunGorerotHelperPath(Creature* mover, float speed, uint32 pointId, bool back)
+{
+    // MoveSmoothPath overwrites the first point with the mover's own position.
+    std::vector<Position> path;
+    path.push_back(mover->GetPosition());
+    if (back)
+    {
+        path.insert(path.end(), GorerotHelperPath.rbegin(), GorerotHelperPath.rend());
+        path.push_back(CrowleySpawnPos);
+    }
+    else
+        path.insert(path.end(), GorerotHelperPath.begin(), GorerotHelperPath.end());
+
+    mover->SetSpeed(MOVE_RUN, speed);
+    mover->SetWalk(false);
+    mover->GetMotionMaster()->MoveSmoothPath(pointId, path.data(), path.size(), false);
+}
+
+/*######
 ## Quest 24904 - The Battle for Gilneas City: the Forsaken and the Worgen Warriors in the streets, phase 187
 ######*/
 
@@ -1042,18 +1109,809 @@ struct npc_gilneas_battle_dark_ranger : public gilneas_battle_soldierAI
     }
 };
 
+// Crowley's squad uses the same script: summoned by him at the West end, they run in beside him
+// untouchable by the Forsaken on the way, fight Gorerot (who seats them on his shoulders and back and
+// throws them off again), and when Crowley goes they follow him and go with him.
 struct npc_gilneas_battle_worgen : public gilneas_battle_soldierAI
 {
     npc_gilneas_battle_worgen(Creature* creature)
         : gilneas_battle_soldierAI(creature, WorgenFloorChancePct, BattleForsakenSoldiers, WorgenScanRange) { }
 
+    void IsSummonedBy(Unit* summoner) override
+    {
+        if (summoner->GetEntry() != NPC_CROWLEY_GOREROT)
+            return;
+
+        _crowleyGuid = summoner->GetGUID();
+        me->setActive(true);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+
+        _scheduler.Schedule(Milliseconds(GorerotHelperCheckMs), [this](TaskContext context)
+        {
+            if (!ObjectAccessor::GetCreature(*me, _crowleyGuid))
+            {
+                me->DespawnOrUnsummon();
+                return;
+            }
+            context.Repeat();
+        });
+    }
+
+    // Crowley names Gorerot once the worgen is summoned: off up the street.
+    void SetGUID(ObjectGuid guid, int32 id) override
+    {
+        if (id != DATA_GOREROT || _crowleyGuid.IsEmpty())
+            return;
+
+        _gorerotGuid = guid;
+        RunGorerotHelperPath(me, GorerotHelperRunSpeed, POINT_GOREROT_HELPER_ARRIVED, false);
+    }
+
+    void DoAction(int32 action) override
+    {
+        if (action != ACTION_SQUAD_LEAVE || _crowleyGuid.IsEmpty())
+            return;
+
+        _leaving = true;
+        FollowCrowley();
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type == EFFECT_MOTION_TYPE && id == POINT_GOREROT_HELPER_ARRIVED)
+            _scheduler.Schedule(Milliseconds(0), [this](TaskContext /*context*/)
+            {
+                if (!_leaving && !EngageGorerot())
+                    FollowCrowley();
+            });
+    }
+
+    void EnterEvadeMode(EvadeReason why) override
+    {
+        if (_crowleyGuid.IsEmpty())
+        {
+            gilneas_battle_soldierAI::EnterEvadeMode(why);
+            return;
+        }
+
+        // A fight with a Forsaken is over, or Gorerot is: back to Gorerot, or after Crowley.
+        if (_leaving || !EngageGorerot())
+        {
+            _leaving = true;
+            FollowCrowley();
+        }
+    }
+
     void UpdateAI(uint32 diff) override
     {
+        _scheduler.Update(diff);
+
         if (!UpdateSoldier(diff))
             return;
 
         DoMeleeAttackIfReady();
     }
+
+private:
+    bool EngageGorerot()
+    {
+        Creature* gorerot = ObjectAccessor::GetCreature(*me, _gorerotGuid);
+        if (!gorerot || !gorerot->IsAlive() || gorerot->IsInEvadeMode())
+            return false;
+
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+        // Home stays at the summon spot otherwise, 115 yd off, past the attack leash.
+        me->SetHomePosition(gorerot->GetHomePosition());
+        me->SetSpeedRate(MOVE_RUN, me->GetCreatureTemplate()->speed_run);
+        AttackStart(gorerot);
+        return true;
+    }
+
+    void FollowCrowley()
+    {
+        if (me->GetVehicle())
+            me->ExitVehicle();
+
+        me->CombatStop(true);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+
+        Creature* crowley = ObjectAccessor::GetCreature(*me, _crowleyGuid);
+        if (!crowley)
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        me->GetMotionMaster()->Clear(false);
+        me->GetMotionMaster()->MoveFollow(crowley, frand(2.0f, 5.0f), frand(float(M_PI) * 0.5f, float(M_PI) * 1.5f));
+    }
+
+    TaskScheduler _scheduler;
+    ObjectGuid _crowleyGuid;
+    ObjectGuid _gorerotGuid;
+    bool _leaving = false;
+};
+
+/*######
+## Quest 24904 - The Battle for Gilneas City: Gorerot, Lord Darius Crowley and the Damaged Catapults, phase 187
+######*/
+
+// Gorerot stands in the Military District. A player he sees draws him; he runs at 8 yd/s.
+// Five seconds into the fight Lord Darius Crowley and eight Worgen Warriors are summoned at the West
+// end and run up the street to him. Crowley taunts him every 11-17 s and keeps him busy, Slice and
+// Dice every 25-33 s, and closes with Intercept when Gorerot's Smash has thrown him 8-25 yd off.
+// Gorerot smashes whoever he fights unless it is a player (every 6-16 s), seats the worgen who get
+// near him on his head, back and shoulders (every 1.5-4 s one more, while a seat is free), throws one
+// off every 1.2-3.6 s and, every 15-30 s, all of them at once with a Thunderclap.
+// Once Gorerot is under a quarter of his health Crowley yells that he is too strong and the players
+// should use the catapults; if he is near the roof edge east of Gorerot's post he leaps up onto it and
+// 2.4 s later Feral Leaps back down onto Gorerot. When Gorerot dies Crowley yells to join Liam's
+// force 2.5 s later and runs back down the street with the worgen, gone at the West end. When Gorerot
+// leaves the fight (no player within 80 yd for 5 s, or the leash) Crowley and the squad go at once.
+// The kill is not a quest objective here: the catapults are how a player brings him down.
+//
+// Damaged Catapult: on boarding it catches fire (Burning, 5 % of its health a second) and fires
+// Fiery Boulders from its bar. When the rider gets off, or it burns out under them, it can no longer
+// be ridden and is gone 2.5 s later; a new one stands on the spot 10 s after that.
+enum GorerotFight
+{
+    SPELL_RIDE_VEHICLE_HARDCODED        = 46598,
+    SPELL_DAMAGED_CATAPULT_FIRE         = 51195,
+    SPELL_DAMAGED_CATAPULT_BURNING      = 72839,
+
+    // spell_gilneas_ride_forsaken_catapult (69434, shared with the Forsaken Catapults) asks this.
+    DATA_DAMAGED_CATAPULT_BOARDABLE     = 1,
+
+    EVENT_GOREROT_THUNDERCLAP           = 1,
+    EVENT_GOREROT_EJECT,
+    EVENT_GOREROT_BOARD,
+    EVENT_GOREROT_SMASH,
+    EVENT_GOREROT_PLAYER_CHECK,
+    EVENT_GOREROT_SUMMON_CROWLEY,
+
+    EVENT_CROWLEY_TAUNT                 = 1,
+    EVENT_CROWLEY_SLICE_AND_DICE,
+    EVENT_CROWLEY_INTERCEPT,
+    EVENT_CROWLEY_TOO_STRONG
+};
+
+uint8 const GorerotSeatCount            = 4;
+// Where each seat really is on Gorerot's model (head, left and right shoulder, back of the head);
+// the seat table alone puts all four inside his body.
+std::array<Position, GorerotSeatCount> const GorerotSeatOffsets = { {
+    {  1.76f,  0.00f, 13.87f },
+    { -0.72f,  5.72f,  7.25f },
+    { -1.22f, -5.72f,  7.25f },
+    {  1.16f,  0.00f, 13.87f }
+} };
+float const GorerotInstantSeatSpeed     = 200.0f;
+float const GorerotBoardReach           = 10.0f;
+uint32 const GorerotSeatPendingMs       = 1000;
+float const GorerotPlayerRange          = 80.0f;
+uint32 const GorerotCorpseDelay         = 10;
+uint8 const GorerotSquadSize            = 8;
+float const GorerotSquadSpread          = 3.0f;
+
+Position const CrowleyLedgePos          = { -1689.16f, 1431.04f, 40.95f };
+float const CrowleyLedgeReach           = 20.0f;
+uint32 const CrowleyLedgeJumpMs         = 1500;
+float const CrowleyLedgeJumpSpeedZ      = 10.0f;
+Milliseconds const CrowleyLedgeWaitMs(2400);
+float const CrowleyFeralLeapSpeedXY     = 50.0f;
+float const CrowleyFeralLeapSpeedZ      = 10.0f;
+uint32 const CrowleyTooStrongPct        = 25;
+float const CrowleyFightSpeed           = 8.0f;
+float const CrowleyLeaveSpeed           = 8.0f;
+Milliseconds const CrowleyBarkDelayMs(2500);
+float const CrowleyInterceptMinRange    = 8.0f;
+float const CrowleyInterceptMaxRange    = 25.0f;
+Seconds const CrowleyInterceptCooldown(30);
+float const CrowleyThreat               = 100000.0f;
+
+Milliseconds const DamagedCatapultSpentDespawnMs(2500);
+Seconds const DamagedCatapultRespawn(10);
+Position const DamagedCatapultDriverSeat = { -1.5874949f, -1.5185733f, 2.1183f };
+
+struct npc_gilneas_gorerot : public ScriptedAI
+{
+    npc_gilneas_gorerot(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        _events.Reset();
+        _seatPendingMs.fill(0);
+        me->SetCorpseDelay(GorerotCorpseDelay);
+        // The vehicle kit hands him the click flag for every free seat; nobody clicks onto Gorerot.
+        me->RemoveFlag64(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+    }
+
+    // Only players and what they control draw him; the soldiers around him do not.
+    void MoveInLineOfSight(Unit* who) override
+    {
+        if (who->IsControlledByPlayer())
+            ScriptedAI::MoveInLineOfSight(who);
+    }
+
+    void EnterCombat(Unit* /*victim*/) override
+    {
+        _events.ScheduleEvent(EVENT_GOREROT_THUNDERCLAP, Seconds(2), Seconds(10));
+        _events.ScheduleEvent(EVENT_GOREROT_EJECT, Milliseconds(1200), Milliseconds(3600));
+        _events.ScheduleEvent(EVENT_GOREROT_BOARD, Milliseconds(1500), Milliseconds(4000));
+        _events.ScheduleEvent(EVENT_GOREROT_SMASH, Seconds(6), Seconds(16));
+        _events.ScheduleEvent(EVENT_GOREROT_PLAYER_CHECK, Seconds(5));
+
+        Creature* crowley = ObjectAccessor::GetCreature(*me, _crowleyGuid);
+        if (!crowley || !crowley->IsAlive())
+            _events.ScheduleEvent(EVENT_GOREROT_SUMMON_CROWLEY, Seconds(5));
+    }
+
+    void EnterEvadeMode(EvadeReason why) override
+    {
+        EjectAll();
+        TellCrowley(ACTION_GOREROT_RESET);
+        ScriptedAI::EnterEvadeMode(why);
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        TellCrowley(ACTION_GOREROT_DIED);
+    }
+
+    void PassengerBoarded(Unit* passenger, int8 seatId, bool apply) override
+    {
+        me->RemoveFlag64(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+
+        if (!apply || seatId < 0 || seatId >= GorerotSeatCount)
+            return;
+
+        // Replaces the join event's spline to the seat table's offset.
+        Position const& offset = GorerotSeatOffsets[seatId];
+        passenger->m_movementInfo.transport.pos.Relocate(offset.GetPositionX(), offset.GetPositionY(), offset.GetPositionZ(), 0.0f);
+
+        Movement::MoveSplineInit init(passenger);
+        init.DisableTransportPathTransformations();
+        init.MoveTo(offset.GetPositionX(), offset.GetPositionY(), offset.GetPositionZ(), false, true);
+        init.SetFacing(0.0f);
+        init.SetTransportEnter();
+        init.SetVelocity(GorerotInstantSeatSpeed);
+        init.Launch();
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        for (uint32& pending : _seatPendingMs)
+            pending = pending > diff ? pending - diff : 0;
+
+        if (!UpdateVictim())
+            return;
+
+        _events.Update(diff);
+
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_GOREROT_THUNDERCLAP:
+                    DoCastSelf(SPELL_GOREROT_THUNDERCLAP);
+                    EjectAll();
+                    _events.Repeat(Seconds(15), Seconds(30));
+                    break;
+                case EVENT_GOREROT_EJECT:
+                    Eject(urand(0, GorerotSeatCount - 1));
+                    _events.Repeat(Milliseconds(1200), Milliseconds(3600));
+                    break;
+                case EVENT_GOREROT_BOARD:
+                    BoardOne();
+                    _events.Repeat(Milliseconds(1500), Milliseconds(4000));
+                    break;
+                case EVENT_GOREROT_SMASH:
+                {
+                    Unit* victim = me->GetVictim();
+                    if (victim && !victim->IsControlledByPlayer() && me->IsWithinMeleeRange(victim))
+                    {
+                        DoCastVictim(SPELL_GOREROT_SMASH);
+                        _events.Repeat(Seconds(6), Seconds(16));
+                    }
+                    else
+                        _events.Repeat(Seconds(1));
+                    break;
+                }
+                case EVENT_GOREROT_PLAYER_CHECK:
+                {
+                    std::list<Player*> players;
+                    me->GetPlayerListInGrid(players, GorerotPlayerRange);
+                    bool anyone = std::any_of(players.begin(), players.end(), [](Player const* player)
+                    {
+                        return player->IsAlive() && !player->IsGameMaster();
+                    });
+                    if (!anyone)
+                    {
+                        EnterEvadeMode(EVADE_REASON_NO_HOSTILES);
+                        return;
+                    }
+                    _events.Repeat(Seconds(5));
+                    break;
+                }
+                case EVENT_GOREROT_SUMMON_CROWLEY:
+                    if (Creature* crowley = me->SummonCreature(NPC_CROWLEY_GOREROT, CrowleySpawnPos, TEMPSUMMON_MANUAL_DESPAWN))
+                        _crowleyGuid = crowley->GetGUID();
+                    else
+                        TC_LOG_ERROR("scripts", "npc_gilneas_gorerot: could not summon Lord Darius Crowley %u", uint32(NPC_CROWLEY_GOREROT));
+                    break;
+                default:
+                    break;
+            }
+
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    void TellCrowley(int32 action)
+    {
+        if (Creature* crowley = ObjectAccessor::GetCreature(*me, _crowleyGuid))
+            if (crowley->IsAIEnabled)
+                crowley->AI()->DoAction(action);
+        _crowleyGuid.Clear();
+    }
+
+    // The passenger drops straight down from the seat rather than sliding into his middle.
+    void Eject(uint8 seat)
+    {
+        Vehicle* kit = me->GetVehicleKit();
+        Unit* passenger = kit ? kit->GetPassenger(seat) : nullptr;
+        if (!passenger || passenger->GetTypeId() != TYPEID_UNIT)
+            return;
+
+        passenger->ExitVehicle();
+        if (passenger->IsAlive())
+            passenger->GetMotionMaster()->MoveFall();
+    }
+
+    void EjectAll()
+    {
+        for (uint8 seat = 0; seat < GorerotSeatCount; ++seat)
+            Eject(seat);
+    }
+
+    // One of Crowley's worgen within reach takes a free seat.
+    void BoardOne()
+    {
+        Vehicle* kit = me->GetVehicleKit();
+        if (!kit || _crowleyGuid.IsEmpty())
+            return;
+
+        std::vector<uint8> freeSeats;
+        for (uint8 seat = 0; seat < GorerotSeatCount; ++seat)
+            if (!kit->GetPassenger(seat) && !_seatPendingMs[seat])
+                freeSeats.push_back(seat);
+        if (freeSeats.empty())
+            return;
+
+        std::list<Creature*> worgen;
+        me->GetCreatureListWithEntryInGrid(worgen, NPC_WORGEN_WARRIOR_BATTLE, GorerotBoardReach);
+        worgen.remove_if([this](Creature const* warrior)
+        {
+            return !warrior->IsSummon() || warrior->ToTempSummon()->GetSummonerGUID() != _crowleyGuid
+                || !warrior->IsAlive() || !warrior->IsInCombat() || warrior->GetVehicle() || warrior->IsFalling()
+                || me->HasAuraTypeWithCaster(SPELL_AURA_CONTROL_VEHICLE, warrior->GetGUID());
+        });
+        if (worgen.empty())
+            return;
+
+        uint8 seat = Trinity::Containers::SelectRandomContainerElement(freeSeats);
+        Creature* warrior = Trinity::Containers::SelectRandomContainerElement(worgen);
+        _seatPendingMs[seat] = GorerotSeatPendingMs;
+        // Unit::EnterVehicle is not a triggered cast and fails silently here.
+        warrior->CastCustomSpell(SPELL_RIDE_VEHICLE_HARDCODED, SPELLVALUE_BASE_POINT0, seat + 1, me, TRIGGERED_FULL_MASK);
+    }
+
+    EventMap _events;
+    ObjectGuid _crowleyGuid;
+    std::array<uint32, GorerotSeatCount> _seatPendingMs = { };
+};
+
+struct npc_gilneas_battle_crowley : public ScriptedAI
+{
+    npc_gilneas_battle_crowley(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        _gorerotGuid = summoner->GetGUID();
+        me->setActive(true);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+        RunGorerotHelperPath(me, GorerotHelperRunSpeed, POINT_GOREROT_HELPER_ARRIVED, false);
+
+        // The squad comes out behind him over the next few seconds.
+        for (uint8 i = 0; i < GorerotSquadSize; ++i)
+            _scheduler.Schedule(Milliseconds(urand(600, 3600)), [this](TaskContext /*context*/)
+            {
+                if (_leaving)
+                    return;
+
+                Position pos = CrowleySpawnPos;
+                me->MovePositionToFirstCollision(pos, frand(1.0f, GorerotSquadSpread), frand(0.0f, float(2 * M_PI)));
+                pos.SetOrientation(CrowleySpawnPos.GetOrientation());
+                if (TempSummon* warrior = me->SummonCreature(NPC_WORGEN_WARRIOR_BATTLE, pos, TEMPSUMMON_MANUAL_DESPAWN))
+                {
+                    _squad.push_back(warrior->GetGUID());
+                    if (warrior->IsAIEnabled)
+                        warrior->AI()->SetGUID(_gorerotGuid, DATA_GOREROT);
+                }
+            });
+
+        _scheduler.Schedule(Milliseconds(GorerotHelperCheckMs), [this](TaskContext context)
+        {
+            Creature* gorerot = ObjectAccessor::GetCreature(*me, _gorerotGuid);
+            if (!_leaving && (!gorerot || !gorerot->IsInWorld()))
+            {
+                Leave();
+                return;
+            }
+            context.Repeat();
+        });
+    }
+
+    // He fights Gorerot and nobody else.
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+
+    void DamageTaken(Unit* /*attacker*/, uint32& damage) override
+    {
+        if (damage >= me->GetHealth())
+            damage = me->GetHealth() - 1;
+    }
+
+    void DoAction(int32 action) override
+    {
+        if (_leaving)
+            return;
+
+        if (action == ACTION_GOREROT_RESET)
+            Leave();
+        else if (action == ACTION_GOREROT_DIED)
+        {
+            StopFighting();
+            _scheduler.Schedule(CrowleyBarkDelayMs, [this](TaskContext /*context*/)
+            {
+                Talk(SAY_CROWLEY_JOIN_LIAM);
+                RunGorerotHelperPath(me, CrowleyLeaveSpeed, POINT_CROWLEY_GONE, true);
+            });
+        }
+    }
+
+    // Arrivals inform from inside MotionMaster: act on them a tick later.
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type != EFFECT_MOTION_TYPE)
+            return;
+
+        switch (id)
+        {
+            case POINT_GOREROT_HELPER_ARRIVED:
+                _scheduler.Schedule(Milliseconds(0), [this](TaskContext /*context*/)
+                {
+                    if (!_leaving)
+                        Engage();
+                });
+                break;
+            case POINT_CROWLEY_LEDGE:
+                _scheduler.Schedule(Milliseconds(0), [this](TaskContext /*context*/)
+                {
+                    if (_leaving)
+                        return;
+
+                    // Hold on the roof edge; the chase would walk him off it through the air.
+                    me->GetMotionMaster()->Clear(false);
+                    me->StopMoving();
+                    if (Creature* gorerot = ObjectAccessor::GetCreature(*me, _gorerotGuid))
+                        me->SetFacingToObject(gorerot);
+                    _scheduler.Schedule(CrowleyLedgeWaitMs, [this](TaskContext /*context*/)
+                    {
+                        if (_leaving)
+                            return;
+
+                        DoCastSelf(SPELL_CROWLEY_FERAL_LEAP, true);
+                        // Should the leap find no Gorerot to land on, he still comes down to him.
+                        _scheduler.Schedule(Seconds(2), [this](TaskContext /*context*/)
+                        {
+                            Creature* gorerot = ObjectAccessor::GetCreature(*me, _gorerotGuid);
+                            if (_onLedge && !_leaving && gorerot && !me->HasUnitState(UNIT_STATE_JUMPING))
+                                me->GetMotionMaster()->MoveJump(gorerot->GetPosition(), CrowleyFeralLeapSpeedXY,
+                                    CrowleyFeralLeapSpeedZ, POINT_CROWLEY_FERAL_LEAP);
+                        });
+                    });
+                });
+                break;
+            case POINT_CROWLEY_FERAL_LEAP:
+                _scheduler.Schedule(Milliseconds(0), [this](TaskContext /*context*/)
+                {
+                    _onLedge = false;
+                    if (!_leaving && me->GetVictim())
+                        me->GetMotionMaster()->MoveChase(me->GetVictim());
+                });
+                break;
+            case POINT_CROWLEY_GONE:
+                _scheduler.Schedule(Milliseconds(0), [this](TaskContext /*context*/)
+                {
+                    DespawnSquad();
+                    me->DespawnOrUnsummon();
+                });
+                break;
+            default:
+                break;
+        }
+    }
+
+    void EnterEvadeMode(EvadeReason /*why*/) override
+    {
+        if (_leaving || !_engaged)
+            return;
+
+        Creature* gorerot = ObjectAccessor::GetCreature(*me, _gorerotGuid);
+        if (gorerot && gorerot->IsAlive() && !gorerot->IsInEvadeMode())
+            Engage();
+        else
+            Leave();
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+
+        if (_leaving || !_engaged || !UpdateVictim())
+            return;
+
+        Creature* gorerot = ObjectAccessor::GetCreature(*me, _gorerotGuid);
+        if (!gorerot || !gorerot->IsAlive() || _onLedge)
+            return;
+
+        if (me->GetVictim() != gorerot)
+            AttackStart(gorerot);
+
+        _events.Update(diff);
+
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_CROWLEY_TAUNT:
+                    if (me->IsWithinMeleeRange(gorerot))
+                    {
+                        DoCast(gorerot, SPELL_CROWLEY_TAUNT);
+                        _events.Repeat(Seconds(11), Seconds(17));
+                    }
+                    else
+                        _events.Repeat(Seconds(1));
+                    break;
+                case EVENT_CROWLEY_SLICE_AND_DICE:
+                    DoCastSelf(SPELL_CROWLEY_SLICE_AND_DICE);
+                    _events.Repeat(Seconds(25), Seconds(33));
+                    break;
+                case EVENT_CROWLEY_INTERCEPT:
+                {
+                    float dist = me->GetExactDist2d(gorerot);
+                    if (dist >= CrowleyInterceptMinRange && dist <= CrowleyInterceptMaxRange
+                        && std::fabs(me->GetPositionZ() - gorerot->GetPositionZ()) < 4.0f && me->IsWithinLOSInMap(gorerot))
+                    {
+                        DoCast(gorerot, SPELL_CROWLEY_INTERCEPT);
+                        _events.Repeat(CrowleyInterceptCooldown);
+                    }
+                    else
+                        _events.Repeat(Seconds(1));
+                    break;
+                }
+                case EVENT_CROWLEY_TOO_STRONG:
+                    if (gorerot->HealthBelowPct(CrowleyTooStrongPct))
+                        TooStrong();
+                    else
+                        _events.Repeat(Seconds(1));
+                    break;
+                default:
+                    break;
+            }
+
+            if (me->HasUnitState(UNIT_STATE_CASTING) || _onLedge)
+                return;
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    void Engage()
+    {
+        Creature* gorerot = ObjectAccessor::GetCreature(*me, _gorerotGuid);
+        if (!gorerot || !gorerot->IsAlive())
+        {
+            Leave();
+            return;
+        }
+
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+        // Home stays at the summon spot otherwise, 115 yd off, past the attack leash.
+        me->SetHomePosition(gorerot->GetHomePosition());
+        me->SetSpeed(MOVE_RUN, CrowleyFightSpeed);
+        AttackStart(gorerot);
+        me->AddThreat(gorerot, CrowleyThreat);
+
+        if (!_engaged)
+        {
+            _engaged = true;
+            _events.ScheduleEvent(EVENT_CROWLEY_SLICE_AND_DICE, Milliseconds(800));
+            _events.ScheduleEvent(EVENT_CROWLEY_TAUNT, Seconds(8), Seconds(10));
+            _events.ScheduleEvent(EVENT_CROWLEY_INTERCEPT, Seconds(1));
+            _events.ScheduleEvent(EVENT_CROWLEY_TOO_STRONG, Seconds(1));
+        }
+    }
+
+    // Once a fight: the yell, and up onto the roof edge when he is near it.
+    void TooStrong()
+    {
+        Talk(SAY_CROWLEY_TOO_STRONG);
+
+        float dist = me->GetExactDist2d(CrowleyLedgePos.GetPositionX(), CrowleyLedgePos.GetPositionY());
+        if (dist > CrowleyLedgeReach)
+            return;
+
+        _onLedge = true;
+        float speedXY = std::max(dist * 1000.0f / CrowleyLedgeJumpMs, 1.0f);
+        me->GetMotionMaster()->MoveJump(CrowleyLedgePos, speedXY, CrowleyLedgeJumpSpeedZ, POINT_CROWLEY_LEDGE);
+    }
+
+    void StopFighting()
+    {
+        _leaving = true;
+        _events.Reset();
+        me->CombatStop(true);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+        me->GetMotionMaster()->Clear(false);
+        me->StopMoving();
+
+        for (ObjectGuid const& guid : _squad)
+            if (Creature* warrior = ObjectAccessor::GetCreature(*me, guid))
+                if (warrior->IsAIEnabled)
+                    warrior->AI()->DoAction(ACTION_SQUAD_LEAVE);
+    }
+
+    void Leave()
+    {
+        _leaving = true;
+        _scheduler.CancelAll();
+        DespawnSquad();
+        me->DespawnOrUnsummon();
+    }
+
+    void DespawnSquad()
+    {
+        for (ObjectGuid const& guid : _squad)
+            if (Creature* warrior = ObjectAccessor::GetCreature(*me, guid))
+                warrior->DespawnOrUnsummon();
+        _squad.clear();
+    }
+
+    TaskScheduler _scheduler;
+    EventMap _events;
+    ObjectGuid _gorerotGuid;
+    std::vector<ObjectGuid> _squad;
+    bool _engaged = false;
+    bool _leaving = false;
+    bool _onLedge = false;
+};
+
+// 71921 - Feral Leap: Crowley from the roof edge onto Gorerot. The core's jump speed for this
+// effect (from its MiscValue 6) would make it a 0.06 s hop; it is a short leap of about half a second.
+class spell_gilneas_crowley_feral_leap : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_crowley_feral_leap);
+
+    void Leap(SpellEffIndex effIndex)
+    {
+        PreventHitDefaultEffect(effIndex);
+
+        WorldLocation const* dest = GetHitDest();
+        if (!dest)
+            return;
+
+        GetCaster()->GetMotionMaster()->MoveJump(*dest, CrowleyFeralLeapSpeedXY, CrowleyFeralLeapSpeedZ, POINT_CROWLEY_FERAL_LEAP);
+    }
+
+    void Register() override
+    {
+        OnEffectLaunch += SpellEffectFn(spell_gilneas_crowley_feral_leap::Leap, EFFECT_0, SPELL_EFFECT_JUMP_DEST);
+    }
+};
+
+struct npc_gilneas_damaged_catapult : public NullCreatureAI
+{
+    npc_gilneas_damaged_catapult(Creature* creature) : NullCreatureAI(creature) { }
+
+    void InitializeAI() override
+    {
+        Init();
+    }
+
+    void JustRespawned() override
+    {
+        Init();
+    }
+
+    void UpdateAI(uint32 /*diff*/) override
+    {
+        if (!_spent && me->IsAlive() && !me->HasAura(SPELL_DAMAGED_CATAPULT_FIRE))
+            DoCastSelf(SPELL_DAMAGED_CATAPULT_FIRE, true);
+    }
+
+    uint32 GetData(uint32 type) const override
+    {
+        if (type != DATA_DAMAGED_CATAPULT_BOARDABLE)
+            return 0;
+
+        Vehicle* kit = me->GetVehicleKit();
+        return !_spent && me->IsAlive() && kit && !kit->IsVehicleInUse() ? 1 : 0;
+    }
+
+    void PassengerBoarded(Unit* passenger, int8 /*seatId*/, bool apply) override
+    {
+        if (passenger->GetTypeId() != TYPEID_PLAYER)
+            return;
+
+        if (!apply)
+        {
+            Spend();
+            return;
+        }
+
+        // The seat table puts the rider inside the base; the seat is behind the arm.
+        passenger->m_movementInfo.transport.pos.Relocate(DamagedCatapultDriverSeat.GetPositionX(),
+            DamagedCatapultDriverSeat.GetPositionY(), DamagedCatapultDriverSeat.GetPositionZ(), 0.0f);
+
+        Movement::MoveSplineInit init(passenger);
+        init.DisableTransportPathTransformations();
+        init.MoveTo(DamagedCatapultDriverSeat.GetPositionX(), DamagedCatapultDriverSeat.GetPositionY(),
+            DamagedCatapultDriverSeat.GetPositionZ(), false, true);
+        init.SetFacing(0.0f);
+        init.SetTransportEnter();
+        init.Launch();
+
+        DoCastSelf(SPELL_DAMAGED_CATAPULT_BURNING, true);
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        Spend();
+    }
+
+private:
+    void Init()
+    {
+        _spent = false;
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+        me->SetFlag64(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+    }
+
+    // It burns on with nobody in it and is gone shortly; the next one stands there 10 s later.
+    void Spend()
+    {
+        if (_spent)
+            return;
+
+        _spent = true;
+        // Vehicle::RemovePassenger puts the click flag back after the seat it frees.
+        me->RemoveFlag64(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+        me->DespawnOrUnsummon(DamagedCatapultSpentDespawnMs, DamagedCatapultRespawn);
+    }
+
+    bool _spent = false;
 };
 
 void AddSC_gilneas_c4()
@@ -1068,4 +1926,8 @@ void AddSC_gilneas_c4()
     RegisterCreatureAI(npc_gilneas_battle_crossbowman);
     RegisterCreatureAI(npc_gilneas_battle_dark_ranger);
     RegisterCreatureAI(npc_gilneas_battle_worgen);
+    RegisterCreatureAI(npc_gilneas_gorerot);
+    RegisterCreatureAI(npc_gilneas_battle_crowley);
+    RegisterSpellScript(spell_gilneas_crowley_feral_leap);
+    RegisterCreatureAI(npc_gilneas_damaged_catapult);
 }

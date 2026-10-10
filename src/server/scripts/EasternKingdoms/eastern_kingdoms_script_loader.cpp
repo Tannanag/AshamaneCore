@@ -181,6 +181,7 @@ void AddSC_instance_zulgurub();
 void AddSC_gilneas_c1();
 void AddSC_gilneas_c2();
 void AddSC_gilneas_c3();
+void AddSC_gilneas_c4();
 void AddSC_boss_alizabal();                     //Baradin Hold
 void AddSC_boss_occuthar();
 void AddSC_boss_pit_lord_argaloth();
@@ -428,6 +429,7 @@ void AddEasternKingdomsScripts()
     AddSC_gilneas_c1();
     AddSC_gilneas_c2();
     AddSC_gilneas_c3();
+    AddSC_gilneas_c4();
     AddSC_boss_alizabal();                      //Baradin Hold
     AddSC_boss_occuthar();
     AddSC_boss_pit_lord_argaloth();

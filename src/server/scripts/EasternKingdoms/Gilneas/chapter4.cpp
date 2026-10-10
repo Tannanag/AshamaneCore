@@ -511,10 +511,125 @@ public:
     }
 };
 
+/*######
+## Quest 24904 - The Battle for Gilneas City: Lorna Crowley at Emberstone, phase 187
+######*/
+
+// Lorna stands on the Emberstone steps holding her rifle, beside the freed villagers and the three
+// Emberstone Cannons they brought. Each time a player comes within 20 yd of her and in her line of
+// sight she tells them about the cannons; she says it again only once that player has been out of
+// range. Players arriving together hear it once. In a fight she shoots her target every 3.5-3.7 s
+// from up to 40 yd and never melees; the evade home puts the rifle pose back (creature_addon).
+enum EmberstoneLorna
+{
+    SPELL_LORNA_SHOOT                   = 50092,
+    SAY_LORNA_EMBERSTONE                = 0,
+    EVENT_LORNA_SHOOT                   = 1
+};
+
+float const LornaBarkDist               = 20.0f;
+float const LornaShootRange             = 40.0f;
+float const LornaChaseDist              = 5.0f;
+uint32 const LornaBarkScanMs            = 500;
+uint32 const LornaBarkGapMs             = 10000;
+
+struct npc_gilneas_battle_lorna : public ScriptedAI
+{
+    npc_gilneas_battle_lorna(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        _events.Reset();
+    }
+
+    // Unit::Attack with meleeAttack false: a melee claim would take the rifle out of her hands.
+    void AttackStart(Unit* who) override
+    {
+        if (!who)
+            return;
+
+        if (me->Attack(who, false))
+            me->GetMotionMaster()->MoveChase(who, LornaChaseDist);
+    }
+
+    void EnterCombat(Unit* /*victim*/) override
+    {
+        me->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_ONESHOT_NONE);
+        _events.ScheduleEvent(EVENT_LORNA_SHOOT, Milliseconds(500));
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        UpdateBark(diff);
+
+        if (!UpdateVictim())
+            return;
+
+        _events.Update(diff);
+
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        if (_events.ExecuteEvent() == EVENT_LORNA_SHOOT)
+        {
+            Unit* victim = me->GetVictim();
+            if (me->IsWithinDistInMap(victim, LornaShootRange) && me->IsWithinLOSInMap(victim))
+            {
+                DoCastVictim(SPELL_LORNA_SHOOT);
+                _events.Repeat(Milliseconds(3500), Milliseconds(3700));
+            }
+            else
+                _events.Repeat(Milliseconds(500));
+        }
+    }
+
+private:
+    void UpdateBark(uint32 diff)
+    {
+        _barkGapTimer = _barkGapTimer > diff ? _barkGapTimer - diff : 0;
+
+        if (_barkScanTimer > diff)
+        {
+            _barkScanTimer -= diff;
+            return;
+        }
+        _barkScanTimer = LornaBarkScanMs;
+
+        std::list<Player*> players;
+        if (me->IsAlive())
+            me->GetPlayerListInGrid(players, LornaBarkDist);
+
+        GuidUnorderedSet inRange;
+        Player* newcomer = nullptr;
+        for (Player* player : players)
+        {
+            if (!player->IsAlive() || !me->IsWithinLOSInMap(player))
+                continue;
+
+            inRange.insert(player->GetGUID());
+            if (!newcomer && !_playersInRange.count(player->GetGUID()))
+                newcomer = player;
+        }
+        _playersInRange = std::move(inRange);
+
+        if (newcomer && !_barkGapTimer)
+        {
+            Talk(SAY_LORNA_EMBERSTONE, newcomer);
+            _barkGapTimer = LornaBarkGapMs;
+        }
+    }
+
+    EventMap _events;
+    GuidUnorderedSet _playersInRange;
+    uint32 _barkScanTimer = 0;
+    uint32 _barkGapTimer = 0;
+};
+
 void AddSC_gilneas_c4()
 {
     RegisterCreatureAI(npc_gilneas_battle_liam);
     new player_gilneas_battle_liam();
     RegisterCreatureAI(npc_gilneas_battle_militia);
     new player_gilneas_battle_militia();
+    RegisterCreatureAI(npc_gilneas_battle_lorna);
 }

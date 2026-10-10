@@ -37,22 +37,27 @@
 // same tick a Liam of the player's own is summoned on the same spot. He gives the speech, raises
 // Soldier of the Battle for Gilneas City 3.6 s in, and on "FOR GILNEAS!!!" charges north up the
 // street into the city at 8.7 yd/s; he is gone where the street opens out, 107 yd on.
+// The 19 Gilnean Militia standing with him (spawns in phase 197 too) are replaced the same way by
+// militia of his own, who charge behind him at 7.2 yd/s, one of them cheering, and go where he goes.
 // The template carries this script so the summon gets it; the standing Liam does nothing with it.
 enum TheBattleForGilneasCity
 {
     QUEST_THE_BATTLE_FOR_GILNEAS_CITY   = 24904,
     NPC_PRINCE_LIAM_BATTLE              = 38218,
+    NPC_GILNEAN_MILITIA_BATTLE          = 38221,
 
     SPELL_SOLDIER_OF_THE_BATTLE         = 72069,
 
     MUSIC_BATTLE_ACCEPT                 = 23509,
     MUSIC_BATTLE_CHARGE                 = 23510,
+    SOUND_MILITIA_CHEER                 = 22584,
 
     // Groups 0-5 are the speech, one line each; group 4 carries the point.
     SAY_LIAM_SPEECH_FIRST               = 0,
     SAY_LIAM_FOR_GILNEAS                = 6,
 
-    POINT_LIAM_CHARGE_END               = 1
+    POINT_LIAM_CHARGE_END               = 1,
+    POINT_MILITIA_CHARGE_END            = 2
 };
 
 Position const LiamGatePos              = { -1408.66f, 1260.02f, 36.59f, 1.798f };
@@ -63,6 +68,31 @@ std::array<Position, 4> const LiamChargePath = { {
     { -1435.96f, 1363.55f, 35.56f }
 } };
 float const LiamChargeSpeed             = 8.7f;
+
+// The militia's spots at the gate, the same as their phase 197 spawns; the sixth one cheers.
+std::array<Position, 19> const LiamMilitiaPos = { {
+    { -1410.04f, 1254.17f, 36.51f, 1.833f },
+    { -1402.53f, 1238.53f, 35.64f, 1.833f },
+    { -1413.24f, 1251.31f, 36.51f, 1.833f },
+    { -1402.50f, 1254.84f, 36.51f, 1.833f },
+    { -1407.16f, 1253.53f, 36.51f, 1.798f },
+    { -1405.36f, 1246.28f, 36.51f, 1.798f },
+    { -1409.05f, 1246.82f, 36.51f, 1.833f },
+    { -1404.03f, 1248.17f, 36.51f, 1.868f },
+    { -1408.26f, 1247.68f, 36.51f, 1.833f },
+    { -1404.93f, 1252.91f, 36.51f, 1.902f },
+    { -1400.60f, 1246.62f, 36.51f, 1.833f },
+    { -1406.44f, 1243.52f, 36.51f, 1.833f },
+    { -1409.90f, 1243.75f, 36.51f, 1.833f },
+    { -1402.42f, 1250.51f, 36.51f, 1.833f },
+    { -1406.45f, 1249.19f, 36.51f, 1.780f },
+    { -1409.25f, 1240.34f, 35.95f, 1.833f },
+    { -1398.25f, 1243.69f, 36.12f, 1.833f },
+    { -1402.94f, 1242.49f, 36.11f, 1.850f },
+    { -1406.07f, 1241.32f, 36.00f, 1.833f }
+} };
+uint8 const LiamMilitiaCheerIndex       = 5;
+float const LiamMilitiaChargeSpeed      = 7.2f;
 
 // From the summon: the speech lines 0-5, then "FOR GILNEAS!!!" and the charge on the same instant.
 std::array<Milliseconds, 6> const LiamSpeechMs = { {
@@ -86,6 +116,17 @@ struct npc_gilneas_battle_liam : public ScriptedAI
         // The charge runs through Merchant Square, where the battle's Forsaken stand.
         me->SetReactState(REACT_PASSIVE);
         me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+
+        for (Position const& pos : LiamMilitiaPos)
+        {
+            Creature* militia = me->SummonCreature(NPC_GILNEAN_MILITIA_BATTLE, pos, TEMPSUMMON_TIMED_DESPAWN, LiamWatchdogMs);
+            if (militia)
+            {
+                militia->SetReactState(REACT_PASSIVE);
+                militia->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+            }
+            _militiaGuids.push_back(militia ? militia->GetGUID() : ObjectGuid::Empty);
+        }
 
         for (uint8 i = 0; i < LiamSpeechMs.size(); ++i)
             _scheduler.Schedule(LiamSpeechMs[i], [this, i](TaskContext /*context*/)
@@ -112,14 +153,36 @@ struct npc_gilneas_battle_liam : public ScriptedAI
             me->SetSpeed(MOVE_RUN, LiamChargeSpeed);
             me->SetWalk(false);
             me->GetMotionMaster()->MoveSmoothPath(POINT_LIAM_CHARGE_END, path.data(), path.size(), false);
+
+            for (uint8 i = 0; i < _militiaGuids.size(); ++i)
+            {
+                Creature* militia = ObjectAccessor::GetCreature(*me, _militiaGuids[i]);
+                if (!militia)
+                    continue;
+
+                if (i == LiamMilitiaCheerIndex)
+                    militia->PlayObjectSound(SOUND_MILITIA_CHEER, militia->GetGUID());
+
+                std::vector<Position> militiaPath;
+                militiaPath.push_back(militia->GetPosition());
+                militiaPath.insert(militiaPath.end(), LiamChargePath.begin(), LiamChargePath.end());
+
+                militia->SetSpeed(MOVE_RUN, LiamMilitiaChargeSpeed);
+                militia->SetWalk(false);
+                militia->GetMotionMaster()->MoveSmoothPath(POINT_MILITIA_CHARGE_END, militiaPath.data(), militiaPath.size(), false);
+            }
         });
 
-        // Abandoning the quest gives the player the standing Liam back; this one goes.
+        // Abandoning the quest gives the player the standing Liam and militia back; these go.
         _scheduler.Schedule(LiamQuestCheckMs, [this](TaskContext context)
         {
             Player* player = ObjectAccessor::GetPlayer(*me, _playerGuid);
             if (player && player->GetQuestStatus(QUEST_THE_BATTLE_FOR_GILNEAS_CITY) == QUEST_STATUS_NONE)
             {
+                for (ObjectGuid const& guid : _militiaGuids)
+                    if (Creature* militia = ObjectAccessor::GetCreature(*me, guid))
+                        militia->DespawnOrUnsummon();
+
                 me->DespawnOrUnsummon();
                 return;
             }
@@ -151,6 +214,7 @@ struct npc_gilneas_battle_liam : public ScriptedAI
 private:
     TaskScheduler _scheduler;
     ObjectGuid _playerGuid;
+    std::vector<ObjectGuid> _militiaGuids;
 };
 
 class player_gilneas_battle_liam : public PlayerScript
@@ -179,11 +243,11 @@ public:
 // player's left, right and back quarters, and fight whatever the player fights or is attacked by.
 // Stepping back through the gate, dying, abandoning the quest or finishing it sends them away.
 // One left 60 yd behind for 5 s goes, and the gap is filled at the player's side; a fallen one is
-// replaced once its corpse is gone. The static militia share the template and only melee.
+// replaced once its corpse is gone. The militia posted in the city share the template and only melee;
+// one of them is back on its post about 5 s after falling. The militia at Liam's speech use it as well.
 enum BattleMilitia
 {
     ZONE_GILNEAS                        = 4714,
-    NPC_GILNEAN_MILITIA_BATTLE          = 38221,
     SUMMON_PROPERTIES_GUARDIAN          = 61,
 
     SPELL_MILITIA_SHOOT                 = 6660,
@@ -201,6 +265,8 @@ float const MilitiaFollowDist           = 3.0f;
 float const MilitiaLostDist             = 60.0f;
 Milliseconds const MilitiaLostMs(5000);
 Milliseconds const MilitiaOwnerCheckMs(1000);
+// With spawntimesecs 1 on their spawns.
+uint32 const MilitiaPostCorpseDelay     = 4;
 
 // The way out of the gate runs along o 1.89 from this point; 3 yd back inside sends them away.
 Position const BattleGatePos            = { -1400.0f, 1236.5f, 35.56f };
@@ -256,6 +322,21 @@ struct npc_gilneas_battle_militia : public ScriptedAI
     void Reset() override
     {
         _events.Reset();
+
+        if (!me->IsSummon())
+            me->SetCorpseDelay(MilitiaPostCorpseDelay);
+    }
+
+    // The end of Liam's charge: act on it a tick later.
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type != EFFECT_MOTION_TYPE || id != POINT_MILITIA_CHARGE_END)
+            return;
+
+        _scheduler.Schedule(Milliseconds(0), [this](TaskContext /*context*/)
+        {
+            me->DespawnOrUnsummon();
+        });
     }
 
     void EnterCombat(Unit* /*victim*/) override

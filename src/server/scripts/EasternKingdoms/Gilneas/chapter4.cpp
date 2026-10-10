@@ -25,6 +25,8 @@
 #include "Player.h"
 #include "QuestDef.h"
 #include "ScriptedCreature.h"
+#include "SpellAuraEffects.h"
+#include "SpellScript.h"
 #include "TemporarySummon.h"
 
 /*######
@@ -235,6 +237,172 @@ public:
 };
 
 /*######
+## Quest 24904 - The Battle for Gilneas City: the soldiers fighting in the streets, phase 187
+######*/
+
+// The militia and the Worgen Warriors stand on posts a few yards from the Forsaken infantry, crossbowmen
+// and Dark Rangers. Creatures only notice each other when one of them moves, and none of the posts do,
+// so out of combat every soldier looks for the nearest enemy soldier in reach every 1.5 s and attacks
+// it, preferring one that is not fighting yet. Nobody calls for help: the fights stay one against one
+// and the soldiers further along the street keep to their own.
+// Every soldier carries No NPC Damage Below 45-90% (151597): no creature but one a player controls can
+// take it below a floor rolled when the aura goes on, so the Forsaken hold until a player, a cannon or
+// the player's own militia finish them. The Gilnean side gives way more often: about a third of the
+// militia and one Worgen Warrior in eight fight this life without it, fall, and are back on the post
+// a few seconds later. The aura goes again with every evade and is rolled afresh for the next fight.
+enum BattleSoldiers
+{
+    NPC_FORSAKEN_INFANTRY_BATTLE        = 38192,
+    NPC_FORSAKEN_CROSSBOWMAN_BATTLE     = 38210,
+    NPC_WORGEN_WARRIOR_BATTLE           = 38348,
+    NPC_DARK_RANGER_ELITE_BATTLE        = 38464,
+
+    SPELL_NO_NPC_DAMAGE_BELOW           = 151597
+};
+
+std::array<uint32, 2> const BattleGilneanSoldiers = { { NPC_GILNEAN_MILITIA_BATTLE, NPC_WORGEN_WARRIOR_BATTLE } };
+std::array<uint32, 3> const BattleForsakenSoldiers = { {
+    NPC_FORSAKEN_INFANTRY_BATTLE, NPC_FORSAKEN_CROSSBOWMAN_BATTLE, NPC_DARK_RANGER_ELITE_BATTLE
+} };
+
+uint32 const BattleEnemyScanMs          = 1500;
+float const BattleNpcDamageFloorMinPct  = 45.0f;
+float const BattleNpcDamageFloorMaxPct  = 90.0f;
+
+// 151597 - No NPC Damage Below 45-90%
+// The aura's absorb has no amount of its own: damage from a creature no player controls is absorbed
+// once the holder is at the floor, and a hit that would cross it stops on it.
+class spell_gilneas_no_npc_damage_below : public AuraScript
+{
+    PrepareAuraScript(spell_gilneas_no_npc_damage_below);
+
+    // Never used up.
+    void CalculateAmount(AuraEffect const* /*aurEff*/, int32& amount, bool& /*canBeRecalculated*/)
+    {
+        amount = -1;
+    }
+
+    void Absorb(AuraEffect* /*aurEff*/, DamageInfo& dmgInfo, uint32& absorbAmount)
+    {
+        absorbAmount = 0;
+
+        Unit* attacker = dmgInfo.GetAttacker();
+        if (!attacker || attacker->GetTypeId() != TYPEID_UNIT || attacker->IsCharmedOwnedByPlayerOrPlayer())
+            return;
+
+        Unit* target = GetTarget();
+        uint64 floorHealth = uint64(target->GetMaxHealth() * _floorPct / 100.0f);
+        uint64 health = target->GetHealth();
+        uint32 damage = dmgInfo.GetDamage();
+
+        if (health <= floorHealth)
+            absorbAmount = damage;
+        else if (health - floorHealth < damage)
+            absorbAmount = damage - uint32(health - floorHealth);
+    }
+
+    void Register() override
+    {
+        DoEffectCalcAmount += AuraEffectCalcAmountFn(spell_gilneas_no_npc_damage_below::CalculateAmount, EFFECT_0, SPELL_AURA_SCHOOL_ABSORB);
+        OnEffectAbsorb += AuraEffectAbsorbFn(spell_gilneas_no_npc_damage_below::Absorb, EFFECT_0);
+    }
+
+    float _floorPct = frand(BattleNpcDamageFloorMinPct, BattleNpcDamageFloorMaxPct);
+};
+
+// The part every soldier shares: the floor, the scan for an enemy and the fight without calling for help.
+// A summon (the player's militia, the militia at Liam's speech) does not scan: its fights are its owner's.
+struct gilneas_battle_soldierAI : public ScriptedAI
+{
+    template <std::size_t N>
+    gilneas_battle_soldierAI(Creature* creature, uint32 floorChancePct, std::array<uint32, N> const& enemies, float scanRange)
+        : ScriptedAI(creature), _floorChancePct(floorChancePct), _enemies(enemies.begin(), enemies.end()), _scanRange(scanRange) { }
+
+    void Reset() override
+    {
+        _events.Reset();
+        _carriesFloor = roll_chance_i(_floorChancePct);
+        _scanTimer = BattleEnemyScanMs;
+    }
+
+    void AttackStart(Unit* who) override
+    {
+        me->SetNoCallAssistance(true);
+        ScriptedAI::AttackStart(who);
+    }
+
+    void EnterCombat(Unit* /*victim*/) override
+    {
+        ApplyFloor();
+    }
+
+protected:
+    // Out of combat: keep the floor on and look for an enemy. Returns true while there is a fight.
+    bool UpdateSoldier(uint32 diff)
+    {
+        if (!me->IsInCombat() && !me->IsInEvadeMode())
+        {
+            if (_scanTimer > diff)
+            {
+                _scanTimer -= diff;
+                return false;
+            }
+            _scanTimer = BattleEnemyScanMs;
+
+            ApplyFloor();
+            if (!me->IsSummon() && !me->HasReactState(REACT_PASSIVE))
+                if (Unit* enemy = FindEnemy())
+                    AttackStart(enemy);
+        }
+
+        return UpdateVictim();
+    }
+
+    EventMap _events;
+
+private:
+    void ApplyFloor()
+    {
+        if (_carriesFloor && me->IsAlive() && !me->HasAura(SPELL_NO_NPC_DAMAGE_BELOW))
+            DoCastSelf(SPELL_NO_NPC_DAMAGE_BELOW, true);
+    }
+
+    Unit* FindEnemy() const
+    {
+        std::list<Creature*> soldiers;
+        for (uint32 entry : _enemies)
+            me->GetCreatureListWithEntryInGridAppend(soldiers, entry, _scanRange);
+
+        Creature* best = nullptr;
+        bool bestBusy = true;
+        float bestDist = 0.0f;
+        for (Creature* soldier : soldiers)
+        {
+            if (!soldier->IsAlive() || soldier->IsControlledByPlayer() || soldier->IsInEvadeMode()
+                || !me->IsValidAttackTarget(soldier) || !me->IsWithinLOSInMap(soldier))
+                continue;
+
+            bool busy = soldier->IsInCombat();
+            float dist = me->GetExactDist2d(soldier);
+            if (!best || (bestBusy && !busy) || (busy == bestBusy && dist < bestDist))
+            {
+                best = soldier;
+                bestBusy = busy;
+                bestDist = dist;
+            }
+        }
+
+        return best;
+    }
+
+    uint32 _floorChancePct;
+    std::vector<uint32> _enemies;
+    float _scanRange;
+    bool _carriesFloor = false;
+    uint32 _scanTimer = 0;
+};
+
+/*######
 ## Quest 24904 - The Battle for Gilneas City: the Gilnean Militia that march with the player, phase 187
 ######*/
 
@@ -243,8 +411,12 @@ public:
 // player's left, right and back quarters, and fight whatever the player fights or is attacked by.
 // Stepping back through the gate, dying, abandoning the quest or finishing it sends them away.
 // One left 60 yd behind for 5 s goes, and the gap is filled at the player's side; a fallen one is
-// replaced once its corpse is gone. The militia posted in the city share the template and only melee;
-// one of them is back on its post about 5 s after falling. The militia at Liam's speech use it as well.
+// replaced once its corpse is gone. The militia posted in the city share the template; one of them is
+// back on its post about 5 s after falling. The militia at Liam's speech use it as well.
+// Both kinds fight alike: melee with Sunder Armor, and Shoot from range. Shoot needs 5 yd, so against
+// an enemy that cannot follow (rooted by their Improved Wing Clip, or a crossbowman, who never leaves
+// his post) a militiaman steps back to 9 yd, shoots once and closes again: 1.2 s after the wing clip,
+// and against a crossbowman about every 6 s.
 enum BattleMilitia
 {
     ZONE_GILNEAS                        = 4714,
@@ -256,7 +428,11 @@ enum BattleMilitia
 
     EVENT_MILITIA_SHOOT                 = 1,
     EVENT_MILITIA_SUNDER_ARMOR,
-    EVENT_MILITIA_WING_CLIP
+    EVENT_MILITIA_WING_CLIP,
+    EVENT_MILITIA_STEP_OUT,
+    EVENT_MILITIA_STEP_IN,
+
+    POINT_MILITIA_STEP_OUT              = 3
 };
 
 // Left, right, back left, back right of the player.
@@ -267,6 +443,14 @@ Milliseconds const MilitiaLostMs(5000);
 Milliseconds const MilitiaOwnerCheckMs(1000);
 // With spawntimesecs 1 on their spawns.
 uint32 const MilitiaPostCorpseDelay     = 4;
+uint32 const MilitiaFloorChancePct      = 70;
+float const MilitiaScanRange            = 10.0f;
+float const MilitiaShootMinRange        = 5.0f;
+float const MilitiaShootMaxRange        = 30.0f;
+float const MilitiaStepOutDist          = 9.0f;
+Milliseconds const MilitiaStepAfterClipMs(1200);
+Milliseconds const MilitiaStepInMs(1200);
+Milliseconds const MilitiaStepAgainMs(3700);
 
 // The way out of the gate runs along o 1.89 from this point; 3 yd back inside sends them away.
 Position const BattleGatePos            = { -1400.0f, 1236.5f, 35.56f };
@@ -279,9 +463,10 @@ float GetDistancePastBattleGate(WorldObject const* object)
         + (object->GetPositionY() - BattleGatePos.GetPositionY()) * std::sin(BattleGateOutwardAngle);
 }
 
-struct npc_gilneas_battle_militia : public ScriptedAI
+struct npc_gilneas_battle_militia : public gilneas_battle_soldierAI
 {
-    npc_gilneas_battle_militia(Creature* creature) : ScriptedAI(creature) { }
+    npc_gilneas_battle_militia(Creature* creature)
+        : gilneas_battle_soldierAI(creature, MilitiaFloorChancePct, BattleForsakenSoldiers, MilitiaScanRange) { }
 
     void IsSummonedBy(Unit* summoner) override
     {
@@ -321,40 +506,57 @@ struct npc_gilneas_battle_militia : public ScriptedAI
 
     void Reset() override
     {
-        _events.Reset();
+        gilneas_battle_soldierAI::Reset();
+        _steppedOut = false;
 
         if (!me->IsSummon())
             me->SetCorpseDelay(MilitiaPostCorpseDelay);
     }
 
-    // The end of Liam's charge: act on it a tick later.
+    // The end of Liam's charge, or of a step back to shoot: act on it a tick later.
     void MovementInform(uint32 type, uint32 id) override
     {
-        if (type != EFFECT_MOTION_TYPE || id != POINT_MILITIA_CHARGE_END)
-            return;
-
-        _scheduler.Schedule(Milliseconds(0), [this](TaskContext /*context*/)
+        if (type == EFFECT_MOTION_TYPE && id == POINT_MILITIA_CHARGE_END)
         {
-            me->DespawnOrUnsummon();
-        });
+            _scheduler.Schedule(Milliseconds(0), [this](TaskContext /*context*/)
+            {
+                me->DespawnOrUnsummon();
+            });
+        }
+        else if (type == POINT_MOTION_TYPE && id == POINT_MILITIA_STEP_OUT)
+        {
+            _scheduler.Schedule(Milliseconds(0), [this](TaskContext /*context*/)
+            {
+                Unit* victim = me->GetVictim();
+                if (!_steppedOut || !victim)
+                    return;
+
+                me->SetFacingToObject(victim);
+                if (me->IsWithinLOSInMap(victim))
+                    DoCastVictim(SPELL_MILITIA_SHOOT);
+                _events.RescheduleEvent(EVENT_MILITIA_STEP_IN, MilitiaStepInMs);
+            });
+        }
     }
 
-    void EnterCombat(Unit* /*victim*/) override
+    void EnterCombat(Unit* victim) override
     {
-        if (_ownerGuid.IsEmpty())
-            return;
+        gilneas_battle_soldierAI::EnterCombat(victim);
 
         _events.ScheduleEvent(EVENT_MILITIA_SHOOT, Milliseconds(500));
         _events.ScheduleEvent(EVENT_MILITIA_SUNDER_ARMOR, Seconds(2), Seconds(5));
-        _events.ScheduleEvent(EVENT_MILITIA_WING_CLIP, Seconds(5), Seconds(15));
+        _events.ScheduleEvent(EVENT_MILITIA_WING_CLIP, Seconds(3), Seconds(10));
+        _events.ScheduleEvent(EVENT_MILITIA_STEP_OUT, MilitiaStepAgainMs);
     }
 
     void EnterEvadeMode(EvadeReason why) override
     {
+        _steppedOut = false;
+
         Player* owner = ObjectAccessor::GetPlayer(*me, _ownerGuid);
         if (!owner)
         {
-            ScriptedAI::EnterEvadeMode(why);
+            gilneas_battle_soldierAI::EnterEvadeMode(why);
             return;
         }
 
@@ -371,63 +573,103 @@ struct npc_gilneas_battle_militia : public ScriptedAI
     {
         _scheduler.Update(diff);
 
-        if (!UpdateVictim())
+        if (!UpdateSoldier(diff))
             return;
 
-        if (!_ownerGuid.IsEmpty())
+        _events.Update(diff);
+
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        while (uint32 eventId = _events.ExecuteEvent())
         {
-            _events.Update(diff);
+            Unit* victim = me->GetVictim();
+            if (!victim)
+                return;
+
+            bool inMelee = me->IsWithinMeleeRange(victim);
+
+            switch (eventId)
+            {
+                case EVENT_MILITIA_SHOOT:
+                {
+                    float dist = me->GetExactDist(victim);
+                    if (!_steppedOut && !inMelee && dist >= MilitiaShootMinRange && dist <= MilitiaShootMaxRange
+                        && me->IsWithinLOSInMap(victim))
+                    {
+                        DoCastVictim(SPELL_MILITIA_SHOOT);
+                        _events.Repeat(Seconds(3), Seconds(6));
+                    }
+                    else
+                        _events.Repeat(Seconds(1));
+                    break;
+                }
+                case EVENT_MILITIA_SUNDER_ARMOR:
+                    if (inMelee)
+                    {
+                        DoCastVictim(SPELL_MILITIA_SUNDER_ARMOR);
+                        _events.Repeat(Seconds(4), Seconds(12));
+                    }
+                    else
+                        _events.Repeat(Seconds(1));
+                    break;
+                case EVENT_MILITIA_WING_CLIP:
+                    if (inMelee && !_steppedOut)
+                    {
+                        DoCastVictim(SPELL_MILITIA_WING_CLIP);
+                        _events.Repeat(Seconds(35), Seconds(55));
+                        _events.RescheduleEvent(EVENT_MILITIA_STEP_OUT, MilitiaStepAfterClipMs);
+                    }
+                    else
+                        _events.Repeat(Seconds(1));
+                    break;
+                case EVENT_MILITIA_STEP_OUT:
+                    if (inMelee && !_steppedOut && CannotFollow(victim))
+                        StepOut(victim);
+                    else
+                        _events.Repeat(Seconds(1));
+                    break;
+                case EVENT_MILITIA_STEP_IN:
+                    _steppedOut = false;
+                    me->GetMotionMaster()->MoveChase(victim);
+                    _events.RescheduleEvent(EVENT_MILITIA_STEP_OUT, MilitiaStepAgainMs);
+                    break;
+                default:
+                    break;
+            }
 
             if (me->HasUnitState(UNIT_STATE_CASTING))
                 return;
-
-            while (uint32 eventId = _events.ExecuteEvent())
-            {
-                Unit* victim = me->GetVictim();
-                bool inMelee = me->IsWithinMeleeRange(victim);
-
-                switch (eventId)
-                {
-                    case EVENT_MILITIA_SHOOT:
-                        if (!inMelee && me->IsWithinDistInMap(victim, 30.0f))
-                        {
-                            DoCastVictim(SPELL_MILITIA_SHOOT);
-                            _events.Repeat(Seconds(3), Seconds(6));
-                        }
-                        else
-                            _events.Repeat(Seconds(1));
-                        break;
-                    case EVENT_MILITIA_SUNDER_ARMOR:
-                        if (inMelee)
-                        {
-                            DoCastVictim(SPELL_MILITIA_SUNDER_ARMOR);
-                            _events.Repeat(Seconds(5), Seconds(10));
-                        }
-                        else
-                            _events.Repeat(Seconds(1));
-                        break;
-                    case EVENT_MILITIA_WING_CLIP:
-                        if (inMelee)
-                        {
-                            DoCastVictim(SPELL_MILITIA_WING_CLIP);
-                            _events.Repeat(Seconds(25), Seconds(45));
-                        }
-                        else
-                            _events.Repeat(Seconds(1));
-                        break;
-                    default:
-                        break;
-                }
-
-                if (me->HasUnitState(UNIT_STATE_CASTING))
-                    return;
-            }
         }
 
         DoMeleeAttackIfReady();
     }
 
 private:
+    static bool CannotFollow(Unit const* victim)
+    {
+        return victim->GetEntry() == NPC_FORSAKEN_CROSSBOWMAN_BATTLE || victim->HasAuraType(SPELL_AURA_MOD_ROOT);
+    }
+
+    // Straight back from the enemy, to 9 yd from it.
+    void StepOut(Unit* victim)
+    {
+        float dist = MilitiaStepOutDist - me->GetExactDist2d(victim);
+        if (dist < 1.0f)
+        {
+            _events.Repeat(Seconds(1));
+            return;
+        }
+
+        Position pos = me->GetPosition();
+        victim->MovePositionToFirstCollision(pos, dist, victim->GetRelativeAngle(me));
+
+        _steppedOut = true;
+        me->GetMotionMaster()->MovePoint(POINT_MILITIA_STEP_OUT, pos);
+        // Fallback, should the step never arrive.
+        _events.RescheduleEvent(EVENT_MILITIA_STEP_IN, Seconds(4));
+    }
+
     // The player's own target first, then whatever is attacking the player.
     Unit* SelectOwnerTarget(Player* owner) const
     {
@@ -443,9 +685,9 @@ private:
     }
 
     TaskScheduler _scheduler;
-    EventMap _events;
     ObjectGuid _ownerGuid;
     Milliseconds _lostTime = Milliseconds(0);
+    bool _steppedOut = false;
 };
 
 // Keeps no state of its own: the player's guardians are the militia, and each one's follow angle is
@@ -625,6 +867,195 @@ private:
     uint32 _barkGapTimer = 0;
 };
 
+/*######
+## Quest 24904 - The Battle for Gilneas City: the Forsaken and the Worgen Warriors in the streets, phase 187
+######*/
+
+// The other soldiers of the battle, on gilneas_battle_soldierAI like the militia.
+// Forsaken Infantry: melee, with Heroic Strike every 10-16 s.
+// Forsaken Crossbowman: never leaves his post. He melees a militiaman who comes up to him and shoots
+// one further off every 3.6-3.8 s; out of combat he picks his own targets out to 20 yd.
+// Dark Ranger Elite: mounted; melee, a shot every 2.5-3.5 s at range, and every 7-16 s a Knockback
+// of whoever stands within 8 yd in front of him (a 10 yd cone).
+// Worgen Warrior: melee only.
+enum BattleForsaken
+{
+    SPELL_INFANTRY_HEROIC_STRIKE        = 57846,
+    SPELL_FORSAKEN_SHOOT                = 6660,
+    SPELL_RANGER_KNOCKBACK              = 68683,
+
+    EVENT_INFANTRY_HEROIC_STRIKE        = 1,
+    EVENT_CROSSBOWMAN_SHOOT             = 1,
+    EVENT_RANGER_SHOOT                  = 1,
+    EVENT_RANGER_KNOCKBACK              = 2
+};
+
+uint32 const ForsakenFloorChancePct     = 100;
+uint32 const WorgenFloorChancePct       = 87;
+float const InfantryScanRange           = 10.0f;
+float const CrossbowmanScanRange        = 20.0f;
+float const RangerScanRange             = 20.0f;
+float const WorgenScanRange             = 10.0f;
+float const ForsakenShootMinRange       = 5.0f;
+float const ForsakenShootMaxRange       = 30.0f;
+float const RangerKnockbackReach        = 8.0f;
+
+bool CanShootAt(Creature const* me, Unit const* victim)
+{
+    float dist = me->GetExactDist(victim);
+    return !me->IsWithinMeleeRange(victim) && dist >= ForsakenShootMinRange && dist <= ForsakenShootMaxRange
+        && me->IsWithinLOSInMap(victim);
+}
+
+struct npc_gilneas_battle_infantry : public gilneas_battle_soldierAI
+{
+    npc_gilneas_battle_infantry(Creature* creature)
+        : gilneas_battle_soldierAI(creature, ForsakenFloorChancePct, BattleGilneanSoldiers, InfantryScanRange) { }
+
+    void EnterCombat(Unit* victim) override
+    {
+        gilneas_battle_soldierAI::EnterCombat(victim);
+        _events.ScheduleEvent(EVENT_INFANTRY_HEROIC_STRIKE, Milliseconds(2500), Milliseconds(4500));
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateSoldier(diff))
+            return;
+
+        _events.Update(diff);
+
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        if (_events.ExecuteEvent() == EVENT_INFANTRY_HEROIC_STRIKE)
+        {
+            if (me->IsWithinMeleeRange(me->GetVictim()))
+            {
+                DoCastVictim(SPELL_INFANTRY_HEROIC_STRIKE);
+                _events.Repeat(Seconds(10), Seconds(16));
+            }
+            else
+                _events.Repeat(Seconds(1));
+        }
+
+        DoMeleeAttackIfReady();
+    }
+};
+
+struct npc_gilneas_battle_crossbowman : public gilneas_battle_soldierAI
+{
+    npc_gilneas_battle_crossbowman(Creature* creature)
+        : gilneas_battle_soldierAI(creature, ForsakenFloorChancePct, BattleGilneanSoldiers, CrossbowmanScanRange)
+    {
+        SetCombatMovement(false);
+    }
+
+    void EnterCombat(Unit* victim) override
+    {
+        gilneas_battle_soldierAI::EnterCombat(victim);
+        _events.ScheduleEvent(EVENT_CROSSBOWMAN_SHOOT, Milliseconds(500));
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateSoldier(diff))
+            return;
+
+        _events.Update(diff);
+
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        if (_events.ExecuteEvent() == EVENT_CROSSBOWMAN_SHOOT)
+        {
+            if (CanShootAt(me, me->GetVictim()))
+            {
+                DoCastVictim(SPELL_FORSAKEN_SHOOT);
+                _events.Repeat(Milliseconds(3600), Milliseconds(3800));
+            }
+            else
+                _events.Repeat(Milliseconds(500));
+        }
+
+        DoMeleeAttackIfReady();
+    }
+};
+
+struct npc_gilneas_battle_dark_ranger : public gilneas_battle_soldierAI
+{
+    npc_gilneas_battle_dark_ranger(Creature* creature)
+        : gilneas_battle_soldierAI(creature, ForsakenFloorChancePct, BattleGilneanSoldiers, RangerScanRange) { }
+
+    void EnterCombat(Unit* victim) override
+    {
+        gilneas_battle_soldierAI::EnterCombat(victim);
+        _events.ScheduleEvent(EVENT_RANGER_SHOOT, Milliseconds(500));
+        _events.ScheduleEvent(EVENT_RANGER_KNOCKBACK, Seconds(4), Seconds(8));
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateSoldier(diff))
+            return;
+
+        _events.Update(diff);
+
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            Unit* victim = me->GetVictim();
+            if (!victim)
+                return;
+
+            switch (eventId)
+            {
+                case EVENT_RANGER_SHOOT:
+                    if (CanShootAt(me, victim))
+                    {
+                        DoCastVictim(SPELL_FORSAKEN_SHOOT);
+                        _events.Repeat(Milliseconds(2500), Milliseconds(3500));
+                    }
+                    else
+                        _events.Repeat(Milliseconds(500));
+                    break;
+                case EVENT_RANGER_KNOCKBACK:
+                    if (me->IsWithinDistInMap(victim, RangerKnockbackReach) && me->isInFront(victim))
+                    {
+                        DoCastSelf(SPELL_RANGER_KNOCKBACK);
+                        _events.Repeat(Seconds(7), Seconds(16));
+                    }
+                    else
+                        _events.Repeat(Seconds(1));
+                    break;
+                default:
+                    break;
+            }
+
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
+        }
+
+        DoMeleeAttackIfReady();
+    }
+};
+
+struct npc_gilneas_battle_worgen : public gilneas_battle_soldierAI
+{
+    npc_gilneas_battle_worgen(Creature* creature)
+        : gilneas_battle_soldierAI(creature, WorgenFloorChancePct, BattleForsakenSoldiers, WorgenScanRange) { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateSoldier(diff))
+            return;
+
+        DoMeleeAttackIfReady();
+    }
+};
+
 void AddSC_gilneas_c4()
 {
     RegisterCreatureAI(npc_gilneas_battle_liam);
@@ -632,4 +1063,9 @@ void AddSC_gilneas_c4()
     RegisterCreatureAI(npc_gilneas_battle_militia);
     new player_gilneas_battle_militia();
     RegisterCreatureAI(npc_gilneas_battle_lorna);
+    RegisterAuraScript(spell_gilneas_no_npc_damage_below);
+    RegisterCreatureAI(npc_gilneas_battle_infantry);
+    RegisterCreatureAI(npc_gilneas_battle_crossbowman);
+    RegisterCreatureAI(npc_gilneas_battle_dark_ranger);
+    RegisterCreatureAI(npc_gilneas_battle_worgen);
 }

@@ -125,6 +125,10 @@ struct npc_gilneas_battle_liam : public ScriptedAI
     }
 
     // Arrival informs from inside MotionMaster: act on it a tick later.
+    // TODO: he should fade out over the last second of the charge rather than vanish on arrival.
+    // Needs MoveSplineInit::SetFadeObject(Milliseconds), which this core lacks (TrinityCore master
+    // 9a4ca01f6e); add it when the movement code is brought up to date, then launch the charge
+    // with SetFadeObject(1s) and keep this despawn.
     void MovementInform(uint32 type, uint32 id) override
     {
         if (type != EFFECT_MOTION_TYPE || id != POINT_LIAM_CHARGE_END || !me->IsSummon())

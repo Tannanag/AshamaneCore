@@ -17,12 +17,15 @@
 
 #include "gilneas.h"
 #include "ScriptMgr.h"
+#include "DB2Stores.h"
 #include "Log.h"
+#include "Map.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "QuestDef.h"
 #include "ScriptedCreature.h"
+#include "TemporarySummon.h"
 
 /*######
 ## Quest 24904 - The Battle for Gilneas City: Prince Liam's speech at the Livery Outpost gate, phase 187
@@ -167,8 +170,270 @@ public:
     }
 };
 
+/*######
+## Quest 24904 - The Battle for Gilneas City: the Gilnean Militia that march with the player, phase 187
+######*/
+
+// Past the outpost gate, while the battle is in the player's log and not yet won, four Gilnean
+// Militia go with the player as guardians. They take the player's faction, keep about 3 yd off the
+// player's left, right and back quarters, and fight whatever the player fights or is attacked by.
+// Stepping back through the gate, dying, abandoning the quest or finishing it sends them away.
+// One left 60 yd behind for 5 s goes, and the gap is filled at the player's side; a fallen one is
+// replaced once its corpse is gone. The static militia share the template and only melee.
+enum BattleMilitia
+{
+    ZONE_GILNEAS                        = 4714,
+    NPC_GILNEAN_MILITIA_BATTLE          = 38221,
+    SUMMON_PROPERTIES_GUARDIAN          = 61,
+
+    SPELL_MILITIA_SHOOT                 = 6660,
+    SPELL_MILITIA_SUNDER_ARMOR          = 15572,
+    SPELL_MILITIA_WING_CLIP             = 47168,
+
+    EVENT_MILITIA_SHOOT                 = 1,
+    EVENT_MILITIA_SUNDER_ARMOR,
+    EVENT_MILITIA_WING_CLIP
+};
+
+// Left, right, back left, back right of the player.
+std::array<float, 4> const MilitiaFollowAngles = { { 1.571f, 4.712f, 2.670f, 3.610f } };
+float const MilitiaFollowDist           = 3.0f;
+float const MilitiaLostDist             = 60.0f;
+Milliseconds const MilitiaLostMs(5000);
+Milliseconds const MilitiaOwnerCheckMs(1000);
+
+// The way out of the gate runs along o 1.89 from this point; 3 yd back inside sends them away.
+Position const BattleGatePos            = { -1400.0f, 1236.5f, 35.56f };
+float const BattleGateOutwardAngle      = 1.89f;
+float const BattleGateDismissDist       = 3.0f;
+
+float GetDistancePastBattleGate(WorldObject const* object)
+{
+    return (object->GetPositionX() - BattleGatePos.GetPositionX()) * std::cos(BattleGateOutwardAngle)
+        + (object->GetPositionY() - BattleGatePos.GetPositionY()) * std::sin(BattleGateOutwardAngle);
+}
+
+struct npc_gilneas_battle_militia : public ScriptedAI
+{
+    npc_gilneas_battle_militia(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        if (summoner->GetTypeId() != TYPEID_PLAYER || !me->HasUnitTypeMask(UNIT_MASK_GUARDIAN))
+            return;
+
+        _ownerGuid = summoner->GetGUID();
+
+        _scheduler.Schedule(MilitiaOwnerCheckMs, [this](TaskContext context)
+        {
+            Player* owner = ObjectAccessor::GetPlayer(*me, _ownerGuid);
+            if (!owner)
+            {
+                me->DespawnOrUnsummon();
+                return;
+            }
+
+            if (!me->IsWithinDistInMap(owner, MilitiaLostDist))
+            {
+                _lostTime += MilitiaOwnerCheckMs;
+                if (_lostTime >= MilitiaLostMs)
+                {
+                    me->DespawnOrUnsummon();
+                    return;
+                }
+            }
+            else
+                _lostTime = Milliseconds(0);
+
+            if (me->IsAlive() && !me->IsInCombat())
+                if (Unit* target = SelectOwnerTarget(owner))
+                    AttackStart(target);
+
+            context.Repeat();
+        });
+    }
+
+    void Reset() override
+    {
+        _events.Reset();
+    }
+
+    void EnterCombat(Unit* /*victim*/) override
+    {
+        if (_ownerGuid.IsEmpty())
+            return;
+
+        _events.ScheduleEvent(EVENT_MILITIA_SHOOT, Milliseconds(500));
+        _events.ScheduleEvent(EVENT_MILITIA_SUNDER_ARMOR, Seconds(2), Seconds(5));
+        _events.ScheduleEvent(EVENT_MILITIA_WING_CLIP, Seconds(5), Seconds(15));
+    }
+
+    void EnterEvadeMode(EvadeReason why) override
+    {
+        Player* owner = ObjectAccessor::GetPlayer(*me, _ownerGuid);
+        if (!owner)
+        {
+            ScriptedAI::EnterEvadeMode(why);
+            return;
+        }
+
+        // As the base evade does for an owned creature, but back on the 3 yd post rather than 1 yd.
+        if (!_EnterEvadeMode(why))
+            return;
+
+        me->GetMotionMaster()->Clear(false);
+        me->GetMotionMaster()->MoveFollow(owner, MilitiaFollowDist, me->GetFollowAngle());
+        Reset();
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+
+        if (!UpdateVictim())
+            return;
+
+        if (!_ownerGuid.IsEmpty())
+        {
+            _events.Update(diff);
+
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
+
+            while (uint32 eventId = _events.ExecuteEvent())
+            {
+                Unit* victim = me->GetVictim();
+                bool inMelee = me->IsWithinMeleeRange(victim);
+
+                switch (eventId)
+                {
+                    case EVENT_MILITIA_SHOOT:
+                        if (!inMelee && me->IsWithinDistInMap(victim, 30.0f))
+                        {
+                            DoCastVictim(SPELL_MILITIA_SHOOT);
+                            _events.Repeat(Seconds(3), Seconds(6));
+                        }
+                        else
+                            _events.Repeat(Seconds(1));
+                        break;
+                    case EVENT_MILITIA_SUNDER_ARMOR:
+                        if (inMelee)
+                        {
+                            DoCastVictim(SPELL_MILITIA_SUNDER_ARMOR);
+                            _events.Repeat(Seconds(5), Seconds(10));
+                        }
+                        else
+                            _events.Repeat(Seconds(1));
+                        break;
+                    case EVENT_MILITIA_WING_CLIP:
+                        if (inMelee)
+                        {
+                            DoCastVictim(SPELL_MILITIA_WING_CLIP);
+                            _events.Repeat(Seconds(25), Seconds(45));
+                        }
+                        else
+                            _events.Repeat(Seconds(1));
+                        break;
+                    default:
+                        break;
+                }
+
+                if (me->HasUnitState(UNIT_STATE_CASTING))
+                    return;
+            }
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    // The player's own target first, then whatever is attacking the player.
+    Unit* SelectOwnerTarget(Player* owner) const
+    {
+        if (Unit* victim = owner->GetVictim())
+            if (me->IsValidAttackTarget(victim))
+                return victim;
+
+        for (Unit* attacker : owner->getAttackers())
+            if (me->IsValidAttackTarget(attacker))
+                return attacker;
+
+        return nullptr;
+    }
+
+    TaskScheduler _scheduler;
+    EventMap _events;
+    ObjectGuid _ownerGuid;
+    Milliseconds _lostTime = Milliseconds(0);
+};
+
+// Keeps no state of its own: the player's guardians are the militia, and each one's follow angle is
+// its post, so an empty post is one no militia holds.
+class player_gilneas_battle_militia : public PlayerScript
+{
+public:
+    player_gilneas_battle_militia() : PlayerScript("player_gilneas_battle_militia") { }
+
+    void OnUpdate(Player* player, uint32 /*diff*/) override
+    {
+        if (player->GetZoneId() != ZONE_GILNEAS)
+            return;
+
+        std::vector<TempSummon*> militia;
+        for (Unit* controlled : player->m_Controlled)
+            if (controlled->GetEntry() == NPC_GILNEAN_MILITIA_BATTLE && controlled->IsSummon()
+                && controlled->HasUnitTypeMask(UNIT_MASK_GUARDIAN))
+                militia.push_back(controlled->ToTempSummon());
+
+        float pastGate = GetDistancePastBattleGate(player);
+        if (player->GetQuestStatus(QUEST_THE_BATTLE_FOR_GILNEAS_CITY) != QUEST_STATUS_INCOMPLETE
+            || pastGate < -BattleGateDismissDist)
+        {
+            for (TempSummon* summon : militia)
+                summon->UnSummon();
+            return;
+        }
+
+        if (militia.size() >= MilitiaFollowAngles.size() || pastGate < 0.0f || !player->IsAlive()
+            || player->GetVehicle() || player->IsInFlight())
+            return;
+
+        SummonPropertiesEntry const* properties = sSummonPropertiesStore.LookupEntry(SUMMON_PROPERTIES_GUARDIAN);
+        if (!properties)
+            return;
+
+        for (float angle : MilitiaFollowAngles)
+        {
+            bool held = std::any_of(militia.begin(), militia.end(), [angle](TempSummon const* summon)
+            {
+                return std::fabs(summon->GetFollowAngle() - angle) < 0.01f;
+            });
+            if (held)
+                continue;
+
+            Position pos = player->GetPosition();
+            player->MovePositionToFirstCollision(pos, MilitiaFollowDist, angle);
+
+            TempSummon* summon = player->GetMap()->SummonCreature(NPC_GILNEAN_MILITIA_BATTLE, pos, properties, 0, player);
+            if (!summon || !summon->HasUnitTypeMask(UNIT_MASK_MINION))
+            {
+                TC_LOG_ERROR("scripts", "player_gilneas_battle_militia: could not summon Gilnean Militia %u as a guardian",
+                    uint32(NPC_GILNEAN_MILITIA_BATTLE));
+                if (summon)
+                    summon->UnSummon();
+                return;
+            }
+
+            static_cast<Minion*>(summon)->SetFollowAngle(angle);
+            summon->GetMotionMaster()->MoveFollow(player, MilitiaFollowDist, angle);
+        }
+    }
+};
+
 void AddSC_gilneas_c4()
 {
     RegisterCreatureAI(npc_gilneas_battle_liam);
     new player_gilneas_battle_liam();
+    RegisterCreatureAI(npc_gilneas_battle_militia);
+    new player_gilneas_battle_militia();
 }

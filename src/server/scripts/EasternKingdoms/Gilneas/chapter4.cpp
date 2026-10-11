@@ -28,6 +28,7 @@
 #include "MoveSplineInit.h"
 #include "ObjectAccessor.h"
 #include "PassiveAI.h"
+#include "ObjectMgr.h"
 #include "Player.h"
 #include "QuestDef.h"
 #include "ScriptedCreature.h"
@@ -1328,7 +1329,8 @@ private:
 // 2.4 s later Feral Leaps back down onto Gorerot. When Gorerot dies Crowley yells to join Liam's
 // force 2.5 s later and runs back down the street with the worgen, gone at the West end. When Gorerot
 // leaves the fight (no player within 80 yd for 5 s, or the leash) Crowley and the squad go at once.
-// The kill is not a quest objective here: the catapults are how a player brings him down.
+// Slaying him is the quest's first step: every player within 100 yd with the quest under way gets the
+// kill when he dies, whoever struck the last blow. "Battle for Gilneas City Complete" comes after it.
 //
 // Damaged Catapult: on boarding it catches fire (Burning, 5 % of its health a second) and fires
 // Fiery Boulders from its bar. When the rider gets off, or it burns out under them, it can no longer
@@ -1370,6 +1372,7 @@ uint32 const GorerotSeatPendingMs       = 1000;
 float const GorerotPlayerRange          = 80.0f;
 uint32 const GorerotCorpseDelay         = 10;
 uint8 const GorerotSquadSize            = 8;
+float const GorerotCreditRange          = 100.0f;
 float const GorerotSquadSpread          = 3.0f;
 
 Position const CrowleyLedgePos          = { -1689.16f, 1431.04f, 40.95f };
@@ -1435,6 +1438,12 @@ struct npc_gilneas_gorerot : public ScriptedAI
     void JustDied(Unit* /*killer*/) override
     {
         TellCrowley(ACTION_GOREROT_DIED);
+
+        std::list<Player*> players;
+        me->GetPlayerListInGrid(players, GorerotCreditRange);
+        for (Player* player : players)
+            if (player->GetQuestStatus(QUEST_THE_BATTLE_FOR_GILNEAS_CITY) == QUEST_STATUS_INCOMPLETE)
+                player->KilledMonsterCredit(NPC_GOREROT);
     }
 
     void PassengerBoarded(Unit* passenger, int8 seatId, bool apply) override
@@ -2690,6 +2699,39 @@ class spell_gilneas_despawn_forsaken : public SpellScript
     void Register() override
     {
         OnEffectHitTarget += SpellEffectFn(spell_gilneas_despawn_forsaken::HandleScript, EFFECT_0, SPELL_EFFECT_SCRIPT_EFFECT);
+    }
+};
+
+// 72349 - BFGC Complete: "Battle for Gilneas City Complete" follows the Gorerot step and the core does
+// not hold a sequenced objective back, so a player who has not slain him is left out.
+class spell_gilneas_bfgc_complete : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_bfgc_complete);
+
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        targets.remove_if([](WorldObject const* target)
+        {
+            Player const* player = target->ToPlayer();
+            return player && !HasSlainGorerot(player);
+        });
+    }
+
+    static bool HasSlainGorerot(Player const* player)
+    {
+        Quest const* quest = sObjectMgr->GetQuestTemplate(QUEST_THE_BATTLE_FOR_GILNEAS_CITY);
+        if (!quest)
+            return true;
+
+        for (QuestObjective const& objective : quest->GetObjectives())
+            if (objective.Type == QUEST_OBJECTIVE_MONSTER && objective.ObjectID == NPC_GOREROT)
+                return player->IsQuestObjectiveComplete(objective);
+        return true;
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_gilneas_bfgc_complete::FilterTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ENTRY);
     }
 };
 
@@ -4589,6 +4631,7 @@ void AddSC_gilneas_c4()
     RegisterCreatureAI(npc_gilneas_battle_genn);
     RegisterCreatureAI(npc_gilneas_battle_liam_sylvanas);
     RegisterSpellScript(spell_gilneas_despawn_forsaken);
+    RegisterSpellScript(spell_gilneas_bfgc_complete);
     RegisterCreatureAI(npc_gilneas_tobias_hunt);
     RegisterSpellScript(spell_gilneas_summon_tobias_hunt);
     new player_gilneas_hunt_tobias();

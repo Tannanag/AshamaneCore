@@ -3196,6 +3196,9 @@ bool Spell::prepare(SpellCastTargets const* targets, AuraEffect const* triggered
         }
     }
 
+    if (Creature* creature = m_caster->ToCreature())
+        creature->DrawRangedWeaponForSpell(m_spellInfo);
+
     // set timer base at cast time
     ReSetTimer();
 

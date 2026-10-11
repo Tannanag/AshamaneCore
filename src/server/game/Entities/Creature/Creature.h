@@ -296,6 +296,11 @@ class TC_GAME_API Creature : public Unit, public GridObject<Creature>, public Ma
         void SetCannotReachTarget(bool cannotReach) { if (cannotReach == m_cannotReachTarget) return; m_cannotReachTarget = cannotReach; m_cannotReachTimer = 0; }
         bool CanNotReachTarget() const { return m_cannotReachTarget; }
 
+        // The client draws a creature's ranged-slot weapon only at SHEATH_STATE_RANGED, so a ranged
+        // spell draws it first; the next melee swing or evade puts back the sheath it rests in.
+        void DrawRangedWeaponForSpell(SpellInfo const* spellInfo);
+        void SheatheDrawnRangedWeapon();
+
         void SetPosition(float x, float y, float z, float o);
         void SetPosition(const Position &pos) { SetPosition(pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ(), pos.GetOrientation()); }
 
@@ -399,6 +404,7 @@ class TC_GAME_API Creature : public Unit, public GridObject<Creature>, public Ma
         bool m_regenHealth;
         bool m_cannotReachTarget;
         uint32 m_cannotReachTimer;
+        bool m_rangedWeaponDrawn;
         bool m_AI_locked;
 
         SpellSchoolMask m_meleeDamageSchoolMask;
@@ -419,6 +425,7 @@ class TC_GAME_API Creature : public Unit, public GridObject<Creature>, public Ma
 
     private:
         bool CheckNoGrayAggroConfig(uint32 playerLevel, uint32 creatureLevel) const; // No aggro from gray creatures
+        void SendSheathNow();
 
         //WaypointMovementGenerator vars
         uint32 m_waypointID;

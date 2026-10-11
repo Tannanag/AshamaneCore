@@ -64,7 +64,7 @@ void UnitAI::DoMeleeAttackIfReady()
         return;
 
     if (Creature* creature = me->ToCreature())
-        creature->SheatheDrawnRangedWeapon();
+        creature->SheatheDrawnRangedWeapon(true);
 
     //Make sure our attack is ready and we aren't currently casting before checking distance
     if (me->isAttackReady())

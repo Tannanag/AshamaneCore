@@ -4432,6 +4432,142 @@ private:
     uint32 _castTimer = 0;
 };
 
+/*######
+## Quest 24678 - Knee-Deep: the Half-Burnt Torch in the sewer tunnel, phase 188
+######*/
+
+// The quest provides the Half-Burnt Torch 50220, whose Swing Torch 70631 (1 s cooldown) strikes every
+// Graveyard Rat 37889, Underground Spider 37891 and Putrescent Maggot 37892 within 15 yd (its
+// conditions). Each one struck runs straight away from the player at 14.5 yd/s and stops 20-28 yd from
+// where the torch was swung, then 5-6 s after the swing runs back at the same speed to a point within
+// its wander distance of its spawn point and roams there again. A swing that catches one on its way
+// back sends it off again.
+// The run is a point move with its own speed, not a fear: the template run speed (8 yd/s) is left
+// alone. Going back to the spawn point keeps the swarms where they belong; without it a player
+// walking the tunnel would push every rat in front of them to its far end, since the roaming
+// generator restarts round wherever the critter stands when the run ends.
+enum KneeDeep
+{
+    DATA_SWING_TORCH                = 1,
+    POINT_SWING_TORCH_FLEE          = 1,
+    POINT_SWING_TORCH_RETURN        = 2,
+};
+
+float const SwingTorchRunSpeed      = 14.5f;
+float const SwingTorchFleeMinDist   = 20.0f;
+float const SwingTorchFleeMaxDist   = 28.0f;
+float const SwingTorchFleeMinLeg    = 4.0f;
+float const SwingTorchFleeSpread    = float(M_PI) / 8.0f;
+uint32 const SwingTorchReturnMinMs  = 5000;
+uint32 const SwingTorchReturnMaxMs  = 6000;
+uint32 const SwingTorchRetryMs      = 500;
+
+struct npc_gilneas_sewer_critter : public CritterAI
+{
+    npc_gilneas_sewer_critter(Creature* creature) : CritterAI(creature) { }
+
+    void SetGUID(ObjectGuid guid, int32 id) override
+    {
+        if (id != DATA_SWING_TORCH || !me->IsAlive())
+            return;
+
+        Unit* torch = ObjectAccessor::GetUnit(*me, guid);
+        if (!torch)
+            return;
+
+        // A critter hit by something runs from it on its own (CritterAI); leave that alone, but
+        // a run of ours is replaced.
+        MotionMaster* motion = me->GetMotionMaster();
+        switch (motion->GetMotionSlotType(MOTION_SLOT_CONTROLLED))
+        {
+            case MAX_MOTION_TYPE:
+                break;
+            case POINT_MOTION_TYPE:
+                motion->MovementExpired(false);
+                break;
+            default:
+                return;
+        }
+
+        float dist = torch->GetExactDist2d(me);
+        float leg = std::max(frand(SwingTorchFleeMinDist, SwingTorchFleeMaxDist) - dist, SwingTorchFleeMinLeg);
+        float angle = (dist > 0.2f ? torch->GetAngle(me) : frand(0.0f, float(2 * M_PI)))
+            + frand(-SwingTorchFleeSpread, SwingTorchFleeSpread);
+
+        _fleeFrom = me->GetPosition();
+        Position dest = me->GetPosition();
+        me->MovePositionToFirstCollision(dest, leg, angle - me->GetOrientation());
+        motion->MoveCharge(dest.GetPositionX(), dest.GetPositionY(), dest.GetPositionZ(), SwingTorchRunSpeed, POINT_SWING_TORCH_FLEE);
+
+        _returnTimer = urand(SwingTorchReturnMinMs, SwingTorchReturnMaxMs);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        CritterAI::UpdateAI(diff);
+
+        if (!_returnTimer)
+            return;
+
+        if (_returnTimer > diff)
+        {
+            _returnTimer -= diff;
+            return;
+        }
+
+        if (!me->IsAlive() || me->IsInCombat())
+        {
+            _returnTimer = 0;
+            return;
+        }
+
+        MotionMaster* motion = me->GetMotionMaster();
+        if (motion->GetMotionSlotType(MOTION_SLOT_CONTROLLED) != MAX_MOTION_TYPE)
+        {
+            _returnTimer = SwingTorchRetryMs;
+            return;
+        }
+
+        _returnTimer = 0;
+
+        // The way back is a straight line (no path finding here); where the spawn point is out of
+        // sight round a bend, go back to where the run started instead.
+        Position dest = me->GetHomePosition();
+        if (float wander = me->GetWanderDistance())
+            me->MovePositionToFirstCollision(dest, frand(0.0f, wander), frand(0.0f, float(2 * M_PI)));
+
+        if (!me->IsWithinLOS(dest.GetPositionX(), dest.GetPositionY(), dest.GetPositionZ()))
+            dest = _fleeFrom;
+
+        motion->MoveCharge(dest.GetPositionX(), dest.GetPositionY(), dest.GetPositionZ(), SwingTorchRunSpeed, POINT_SWING_TORCH_RETURN);
+    }
+
+private:
+    Position _fleeFrom;
+    uint32 _returnTimer = 0;
+};
+
+// 70631 - Swing Torch
+class spell_gilneas_swing_torch : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_swing_torch);
+
+    void HandleDummy(SpellEffIndex /*effIndex*/)
+    {
+        Unit* caster = GetCaster();
+        Creature* target = GetHitCreature();
+        if (!caster || !target || !target->AI())
+            return;
+
+        target->AI()->SetGUID(caster->GetGUID(), DATA_SWING_TORCH);
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_gilneas_swing_torch::HandleDummy, EFFECT_0, SPELL_EFFECT_DUMMY);
+    }
+};
+
 void AddSC_gilneas_c4()
 {
     RegisterCreatureAI(npc_gilneas_battle_liam);
@@ -4466,4 +4602,6 @@ void AddSC_gilneas_c4()
     RegisterCreatureAI(npc_gilneas_plague_barrel_runner);
     RegisterCreatureAI(npc_gilneas_empty_plague_barrel);
     RegisterCreatureAI(npc_gilneas_plague_shooter);
+    RegisterCreatureAI(npc_gilneas_sewer_critter);
+    RegisterSpellScript(spell_gilneas_swing_torch);
 }

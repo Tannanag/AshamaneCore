@@ -2840,6 +2840,9 @@ Milliseconds const TobiasStairsWaitMs(19000);
 Milliseconds const TobiasPlayerCheckMs(500);
 float const TobiasOldSummonSearchRange      = 100.0f;
 
+// Sylvanas's meeting on the wall, below.
+static void SummonCathedralMeeting(Player* player);
+
 struct npc_gilneas_tobias_hunt : public ScriptedAI
 {
     npc_gilneas_tobias_hunt(Creature* creature) : ScriptedAI(creature) { }
@@ -2998,6 +3001,12 @@ private:
                 {
                     Talk(SAY_TOBIAS_HIDE_IN_THE_WATER, GetPlayer());
                 });
+                if (!_meetingSummoned)
+                {
+                    _meetingSummoned = true;
+                    if (Player* player = GetPlayer())
+                        SummonCathedralMeeting(player);
+                }
                 break;
             default:
                 break;
@@ -3143,6 +3152,7 @@ private:
     bool _walking = false;
     bool _paused = false;
     bool _moveEnded = false;
+    bool _meetingSummoned = false;
 };
 
 // 72470 - Summon Tobias
@@ -3179,6 +3189,386 @@ public:
     }
 };
 
+/*######
+## Quest 24902 - The Hunt For Sylvanas: Sylvanas meets General Warhowl on the cathedral wall
+######*/
+
+// As Tobias leaps into the water, Lady Sylvanas Windrunner 38530, General Warhowl 38533 and High
+// Executor Crenshaw 38537 appear at the top of the east stairs as the player's own summons: nobody
+// else sees or hears them. They walk south-west along the wall at 2.5 yd/s, Crenshaw setting off
+// 2.4 s after the other two, and stop near the west end: Sylvanas at its end facing 46 degrees,
+// Warhowl and Crenshaw before her.
+// +21.7 s Warhowl: Garrosh fears he will have to carry out the invasion himself (talk emote)
+// +30.6 s Sylvanas: a minor setback (talk emote)
+// +40.8 s Warhowl: Garrosh has forbidden the Plague (no emote)
+// +51.2 s Sylvanas: production has ceased
+// +69.3 s Warhowl: he will deliver his report (salute); +72.9 s he walks back to the stairs
+// +73.5 s Sylvanas: "Go with honor, General."
+// +78.1 s Crenshaw steps up to her; +79.7 s asks whether to stop the Plague (salute)
+// +89.7 s Sylvanas: of course they are deploying it. This completes the quest for the player,
+//         wherever the player is, and she walks back to the stairs.
+// +104.1 s Crenshaw: "As you wish!" (salute); +105.7 s he walks back along the wall.
+// Each is gone on reaching the end of the walk back.
+enum CathedralMeeting
+{
+    NPC_SYLVANAS_HUNT                       = 38530,
+    NPC_GENERAL_WARHOWL                     = 38533,
+    NPC_HIGH_EXECUTOR_CRENSHAW              = 38537,
+
+    SAY_WARHOWL_LOSING_CONTROL              = 0,
+    SAY_WARHOWL_THE_PLAGUE                  = 1,
+    SAY_WARHOWL_BY_YOUR_LEAVE               = 2,
+    SAY_SYLVANAS_MINOR_SETBACK              = 0,
+    SAY_SYLVANAS_WATCH_YOUR_TONE            = 1,
+    SAY_SYLVANAS_GO_WITH_HONOR              = 2,
+    SAY_SYLVANAS_DEPLOYING_THE_PLAGUE       = 3,
+    SAY_CRENSHAW_MY_LADY                    = 0,
+    SAY_CRENSHAW_AS_YOU_WISH                = 1,
+
+    POINT_MEETING_POST                      = 1,
+    POINT_MEETING_LEAVE                     = 2
+};
+
+Position const WarhowlMeetingSummonPos      = { -1565.299f, 1556.535f, 29.368f, 5.5029f };
+Position const SylvanasMeetingSummonPos     = { -1566.795f, 1555.300f, 29.368f, 0.8203f };
+Position const CrenshawMeetingSummonPos     = { -1566.795f, 1555.300f, 29.368f, 0.8203f };
+
+// From the stairs round the east side of the landing and along the wall.
+std::vector<Position> const WarhowlMeetingPostPath =
+{
+    { -1562.740f, 1554.002f, 29.219f },
+    { -1560.335f, 1551.638f, 29.208f },
+    { -1561.585f, 1550.888f, 29.208f },
+    { -1563.517f, 1549.988f, 29.222f },
+    { -1565.322f, 1549.400f, 29.217f },
+    { -1568.322f, 1547.150f, 29.217f },
+    { -1570.322f, 1544.900f, 29.217f },
+    { -1573.450f, 1541.920f, 29.204f },
+    { -1575.043f, 1540.403f, 29.215f },
+    { -1577.793f, 1537.653f, 29.215f },
+    { -1583.543f, 1531.903f, 29.215f },
+    { -1584.293f, 1531.153f, 29.215f },
+    { -1587.758f, 1527.746f, 29.220f },
+    { -1590.526f, 1525.013f, 29.225f },
+    { -1594.276f, 1526.513f, 29.225f },
+    { -1594.793f, 1526.280f, 29.231f }
+};
+std::vector<Position> const WarhowlMeetingLeavePath =
+{
+    { -1586.271f, 1533.021f, 29.218f },
+    { -1585.271f, 1533.771f, 29.218f },
+    { -1578.521f, 1538.771f, 29.218f },
+    { -1576.515f, 1540.499f, 29.207f },
+    { -1574.081f, 1542.622f, 29.215f },
+    { -1570.831f, 1545.622f, 29.215f },
+    { -1568.831f, 1547.872f, 29.215f },
+    { -1566.831f, 1550.122f, 29.215f },
+    { -1564.699f, 1552.397f, 29.198f },
+    { -1565.699f, 1555.647f, 29.198f },
+    { -1565.949f, 1556.647f, 29.198f },
+    { -1566.699f, 1558.647f, 29.198f },
+    { -1566.941f, 1559.930f, 29.179f }
+};
+std::vector<Position> const SylvanasMeetingPostPath =
+{
+    { -1567.298f, 1554.074f, 29.213f },
+    { -1567.474f, 1551.726f, 29.229f },
+    { -1569.486f, 1548.456f, 29.207f },
+    { -1571.736f, 1546.456f, 29.207f },
+    { -1572.736f, 1545.206f, 29.207f },
+    { -1575.168f, 1543.091f, 29.205f },
+    { -1576.253f, 1542.065f, 29.208f },
+    { -1579.129f, 1540.088f, 29.209f },
+    { -1581.370f, 1538.608f, 29.216f },
+    { -1584.370f, 1536.858f, 29.216f },
+    { -1586.700f, 1535.151f, 29.218f },
+    { -1589.183f, 1533.621f, 29.221f },
+    { -1592.366f, 1531.028f, 29.223f },
+    { -1594.117f, 1529.595f, 29.229f },
+    { -1599.867f, 1525.345f, 29.229f },
+    { -1603.868f, 1522.163f, 29.234f }
+};
+std::vector<Position> const SylvanasMeetingLeavePath =
+{
+    { -1599.771f, 1524.930f, 29.227f },
+    { -1592.271f, 1529.930f, 29.227f },
+    { -1589.037f, 1532.347f, 29.215f },
+    { -1586.287f, 1534.597f, 29.215f },
+    { -1579.287f, 1539.847f, 29.215f },
+    { -1575.520f, 1542.881f, 29.203f },
+    { -1573.020f, 1544.881f, 29.203f },
+    { -1570.782f, 1546.851f, 29.198f },
+    { -1569.039f, 1548.410f, 29.201f },
+    { -1568.289f, 1549.160f, 29.201f },
+    { -1567.539f, 1551.160f, 29.201f },
+    { -1565.797f, 1555.969f, 29.204f }
+};
+std::vector<Position> const CrenshawMeetingPostPath =
+{
+    { -1567.511f, 1553.954f, 29.213f },
+    { -1567.511f, 1551.704f, 29.213f },
+    { -1567.261f, 1550.704f, 29.210f },
+    { -1569.261f, 1548.454f, 29.205f },
+    { -1571.307f, 1545.744f, 29.205f },
+    { -1572.307f, 1544.494f, 29.205f },
+    { -1574.057f, 1542.744f, 29.205f },
+    { -1577.939f, 1538.834f, 29.213f },
+    { -1580.363f, 1536.336f, 29.221f },
+    { -1583.863f, 1531.586f, 29.221f },
+    { -1589.170f, 1524.659f, 29.224f },
+    { -1591.024f, 1522.166f, 29.228f },
+    { -1592.879f, 1521.672f, 29.231f }
+};
+// The step up to Sylvanas before he speaks.
+std::vector<Position> const CrenshawMeetingStepPath =
+{
+    { -1595.350f, 1521.691f, 29.233f },
+    { -1596.321f, 1521.710f, 29.236f }
+};
+std::vector<Position> const CrenshawMeetingLeavePath =
+{
+    { -1595.207f, 1522.927f, 29.224f },
+    { -1585.457f, 1531.677f, 29.224f },
+    { -1583.768f, 1533.231f, 29.216f },
+    { -1580.433f, 1536.351f, 29.207f },
+    { -1578.183f, 1538.601f, 29.207f },
+    { -1573.933f, 1543.101f, 29.207f },
+    { -1572.097f, 1544.972f, 29.199f }
+};
+
+float const MeetingWalkSpeed                = 2.5f;
+float const SylvanasMeetingFacing           = 0.8029f;
+float const MeetingArrivalTolerance         = 2.0f;
+
+Milliseconds const MeetingPlayerCheckMs(1000);
+// Gone this long after setting off back if the walk never reports its end.
+Milliseconds const MeetingLeaveBackstopMs(30000);
+
+Milliseconds const WarhowlLosingControlMs(21700);
+Milliseconds const WarhowlThePlagueMs(40800);
+Milliseconds const WarhowlByYourLeaveMs(69300);
+Milliseconds const WarhowlLeaveMs(72900);
+Milliseconds const SylvanasMinorSetbackMs(30600);
+Milliseconds const SylvanasWatchYourToneMs(51200);
+Milliseconds const SylvanasGoWithHonorMs(73500);
+Milliseconds const SylvanasDeployingThePlagueMs(89700);
+Milliseconds const CrenshawSetOffMs(2400);
+Milliseconds const CrenshawStepMs(78100);
+Milliseconds const CrenshawMyLadyMs(79700);
+Milliseconds const CrenshawAsYouWishMs(104100);
+Milliseconds const CrenshawLeaveMs(105700);
+
+// What the three share: private to the player who summoned them, out of every fight, and gone with
+// that player or once the quest is dropped.
+struct npc_gilneas_hunt_meeting : public ScriptedAI
+{
+    npc_gilneas_hunt_meeting(Creature* creature) : ScriptedAI(creature)
+    {
+        // Through the Creature*: TempSummon's copy of the flag is never read. The AI is built
+        // inside AddToWorld, before the first create goes out.
+        if (me->IsSummon())
+            me->SetVisibleBySummonerOnly(true);
+    }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        Player* player = summoner->ToPlayer();
+        if (!player)
+            return;
+
+        _playerGuid = player->GetGUID();
+
+        // The scene runs on even when the player is too far off to keep its cells updated.
+        me->setActive(true);
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        me->SetSpeed(MOVE_WALK, MeetingWalkSpeed);
+        me->SetWalk(true);
+
+        _scheduler.Schedule(MeetingPlayerCheckMs, [this](TaskContext context)
+        {
+            Player* player = GetPlayer();
+            if (!player || player->GetQuestStatus(QUEST_THE_HUNT_FOR_SYLVANAS) == QUEST_STATUS_NONE)
+            {
+                me->DespawnOrUnsummon();
+                return;
+            }
+            context.Repeat();
+        });
+
+        ScheduleScene();
+    }
+
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+    void AttackStart(Unit* /*who*/) override { }
+
+    // Arrival informs from inside MotionMaster: only note it here.
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type == EFFECT_MOTION_TYPE && id == _walkPoint)
+            _walkEnded = true;
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+
+        if (!_walkEnded)
+            return;
+
+        _walkEnded = false;
+        if (me->GetExactDist2d(_walkEnd) > MeetingArrivalTolerance)
+            return;
+
+        uint32 const pointId = _walkPoint;
+        _walkPoint = 0;
+        if (pointId == POINT_MEETING_LEAVE)
+            me->DespawnOrUnsummon();
+        else
+            ArrivedAtPost();
+    }
+
+protected:
+    virtual void ScheduleScene() = 0;
+    virtual void ArrivedAtPost() { }
+
+    Player* GetPlayer() const
+    {
+        return ObjectAccessor::GetPlayer(*me, _playerGuid);
+    }
+
+    void Say(uint8 group)
+    {
+        Talk(group, GetPlayer());
+    }
+
+    void Walk(uint32 pointId, std::vector<Position> const& nodes)
+    {
+        // MoveSmoothPath overwrites the first point with the mover's own position.
+        std::vector<Position> path;
+        path.push_back(me->GetPosition());
+        path.insert(path.end(), nodes.begin(), nodes.end());
+
+        _walkPoint = pointId;
+        _walkEnd = nodes.back();
+        _walkEnded = false;
+        me->SetWalk(true);
+        me->GetMotionMaster()->MoveSmoothPath(pointId, path.data(), path.size(), true);
+
+        if (pointId == POINT_MEETING_LEAVE)
+            _scheduler.Schedule(MeetingLeaveBackstopMs, [this](TaskContext /*context*/)
+            {
+                me->DespawnOrUnsummon();
+            });
+    }
+
+    TaskScheduler _scheduler;
+
+private:
+    ObjectGuid _playerGuid;
+    Position _walkEnd;
+    uint32 _walkPoint = 0;
+    bool _walkEnded = false;
+};
+
+struct npc_gilneas_hunt_general_warhowl : public npc_gilneas_hunt_meeting
+{
+    npc_gilneas_hunt_general_warhowl(Creature* creature) : npc_gilneas_hunt_meeting(creature) { }
+
+    void ScheduleScene() override
+    {
+        Walk(POINT_MEETING_POST, WarhowlMeetingPostPath);
+
+        _scheduler.Schedule(WarhowlLosingControlMs, [this](TaskContext /*context*/)
+        {
+            Say(SAY_WARHOWL_LOSING_CONTROL);
+        });
+        _scheduler.Schedule(WarhowlThePlagueMs, [this](TaskContext /*context*/)
+        {
+            Say(SAY_WARHOWL_THE_PLAGUE);
+        });
+        _scheduler.Schedule(WarhowlByYourLeaveMs, [this](TaskContext /*context*/)
+        {
+            Say(SAY_WARHOWL_BY_YOUR_LEAVE);
+        });
+        _scheduler.Schedule(WarhowlLeaveMs, [this](TaskContext /*context*/)
+        {
+            Walk(POINT_MEETING_LEAVE, WarhowlMeetingLeavePath);
+        });
+    }
+};
+
+struct npc_gilneas_hunt_sylvanas : public npc_gilneas_hunt_meeting
+{
+    npc_gilneas_hunt_sylvanas(Creature* creature) : npc_gilneas_hunt_meeting(creature) { }
+
+    void ScheduleScene() override
+    {
+        Walk(POINT_MEETING_POST, SylvanasMeetingPostPath);
+
+        _scheduler.Schedule(SylvanasMinorSetbackMs, [this](TaskContext /*context*/)
+        {
+            Say(SAY_SYLVANAS_MINOR_SETBACK);
+        });
+        _scheduler.Schedule(SylvanasWatchYourToneMs, [this](TaskContext /*context*/)
+        {
+            Say(SAY_SYLVANAS_WATCH_YOUR_TONE);
+        });
+        _scheduler.Schedule(SylvanasGoWithHonorMs, [this](TaskContext /*context*/)
+        {
+            Say(SAY_SYLVANAS_GO_WITH_HONOR);
+        });
+        _scheduler.Schedule(SylvanasDeployingThePlagueMs, [this](TaskContext /*context*/)
+        {
+            Say(SAY_SYLVANAS_DEPLOYING_THE_PLAGUE);
+            if (Player* player = GetPlayer())
+                player->AreaExploredOrEventHappens(QUEST_THE_HUNT_FOR_SYLVANAS);
+            Walk(POINT_MEETING_LEAVE, SylvanasMeetingLeavePath);
+        });
+    }
+
+    void ArrivedAtPost() override
+    {
+        me->SetFacingTo(SylvanasMeetingFacing);
+    }
+};
+
+struct npc_gilneas_hunt_high_executor_crenshaw : public npc_gilneas_hunt_meeting
+{
+    npc_gilneas_hunt_high_executor_crenshaw(Creature* creature) : npc_gilneas_hunt_meeting(creature) { }
+
+    void ScheduleScene() override
+    {
+        _scheduler.Schedule(CrenshawSetOffMs, [this](TaskContext /*context*/)
+        {
+            Walk(POINT_MEETING_POST, CrenshawMeetingPostPath);
+        });
+        _scheduler.Schedule(CrenshawStepMs, [this](TaskContext /*context*/)
+        {
+            Walk(POINT_MEETING_POST, CrenshawMeetingStepPath);
+        });
+        _scheduler.Schedule(CrenshawMyLadyMs, [this](TaskContext /*context*/)
+        {
+            Say(SAY_CRENSHAW_MY_LADY);
+        });
+        _scheduler.Schedule(CrenshawAsYouWishMs, [this](TaskContext /*context*/)
+        {
+            Say(SAY_CRENSHAW_AS_YOU_WISH);
+        });
+        _scheduler.Schedule(CrenshawLeaveMs, [this](TaskContext /*context*/)
+        {
+            Walk(POINT_MEETING_LEAVE, CrenshawMeetingLeavePath);
+        });
+    }
+};
+
+static void SummonCathedralMeeting(Player* player)
+{
+    player->SummonCreature(NPC_SYLVANAS_HUNT, SylvanasMeetingSummonPos, TEMPSUMMON_TIMED_DESPAWN, 600000);
+    player->SummonCreature(NPC_GENERAL_WARHOWL, WarhowlMeetingSummonPos, TEMPSUMMON_TIMED_DESPAWN, 600000);
+    player->SummonCreature(NPC_HIGH_EXECUTOR_CRENSHAW, CrenshawMeetingSummonPos, TEMPSUMMON_TIMED_DESPAWN, 600000);
+}
+
 void AddSC_gilneas_c4()
 {
     RegisterCreatureAI(npc_gilneas_battle_liam);
@@ -3203,4 +3593,7 @@ void AddSC_gilneas_c4()
     RegisterCreatureAI(npc_gilneas_tobias_hunt);
     RegisterSpellScript(spell_gilneas_summon_tobias_hunt);
     new player_gilneas_hunt_tobias();
+    RegisterCreatureAI(npc_gilneas_hunt_sylvanas);
+    RegisterCreatureAI(npc_gilneas_hunt_general_warhowl);
+    RegisterCreatureAI(npc_gilneas_hunt_high_executor_crenshaw);
 }

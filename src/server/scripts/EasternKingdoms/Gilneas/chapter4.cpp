@@ -24,6 +24,7 @@
 #include "Log.h"
 #include "Map.h"
 #include "MotionMaster.h"
+#include "MoveSpline.h"
 #include "MoveSplineInit.h"
 #include "ObjectAccessor.h"
 #include "PassiveAI.h"
@@ -3569,6 +3570,251 @@ static void SummonCathedralMeeting(Player* player)
     player->SummonCreature(NPC_HIGH_EXECUTOR_CRENSHAW, CrenshawMeetingSummonPos, TEMPSUMMON_TIMED_DESPAWN, 600000);
 }
 
+/*######
+## Quest 24920 - Slowing the Inevitable: the Captured Riding Bat, phase 188
+######*/
+
+// Clicking the Captured Riding Bat 38615 by Liam's body has the player cast Captured Riding Bat 72472,
+// which summons a bat of their own (38540) and seats them on it. 2.6 s later it flies east out of the
+// city at 19.5 yd/s, out over the plague fields and once round them, then circles them on a closed lap
+// of 78.6 s until the rider casts Fly Back. From the bar the rider drops Iron Bombs 72246 (72247 hits
+// the Forsaken in 12 yd through its conditions) and casts Fly Back 72849: the bat climbs 80 yd straight
+// up at 30 yd/s, a second later flies back to the cathedral square at 24 yd/s, sets the rider down
+// there and is gone. The seat cannot be left at will; Fly Back is the way off.
+enum SlowingTheInevitable
+{
+    SPELL_RIDING_BAT_FLY_BACK           = 72849,
+    SPELL_RIDING_BAT_EJECT_ALL          = 68576,
+
+    ACTION_RIDING_BAT_FLY_BACK          = 1
+};
+
+enum RidingBatStage : uint8
+{
+    RIDING_BAT_WAITING,
+    RIDING_BAT_OUTBOUND,
+    RIDING_BAT_FIRST_LAP,
+    RIDING_BAT_CIRCLING,
+    RIDING_BAT_CLIMBING,
+    RIDING_BAT_AT_TOP,
+    RIDING_BAT_RETURNING,
+    RIDING_BAT_LANDED
+};
+
+// Where the rider sits on the bat's back; the seat table alone puts them inside it.
+Position const RidingBatSeat = { 0.2353f, 0.0f, 1.55207f };
+Milliseconds const RidingBatDepartMs(2600);
+float const RidingBatSpeed = 19.5f;
+float const RidingBatClimbHeight = 80.0f;
+float const RidingBatClimbSpeed = 30.0f;
+Milliseconds const RidingBatTopPauseMs(1000);
+float const RidingBatReturnSpeed = 24.0f;
+uint32 const RidingBatGoneMs = 1600;
+
+// From the cathedral square east to the plague fields.
+std::array<Position, 7> const RidingBatOutboundPath = { {
+    { -1663.2500f, 1621.8785f, 25.961681f },
+    { -1637.6250f, 1617.2413f, 33.156124f },
+    { -1595.7709f, 1606.1719f, 44.072815f },
+    { -1545.9305f, 1598.3073f, 44.072815f },
+    { -1448.4827f, 1587.6598f, 44.072815f },
+    { -1395.7257f, 1615.5435f, 44.072815f },
+    { -1319.3108f, 1680.9584f, 44.072815f }
+} };
+
+// The lap over the plague fields. The first time round it is flown from the end of the way out; after
+// that the last node closes back onto the first.
+std::array<Position, 20> const RidingBatLap = { {
+    { -1241.3247f, 1747.7673f, 53.762516f },
+    { -1186.8142f, 1708.9358f, 53.762516f },
+    { -1107.8716f, 1646.1771f, 53.762516f },
+    { -1056.3351f, 1608.7830f, 53.762516f },
+    {  -984.1858f, 1623.4115f, 64.901405f },
+    {  -960.5712f, 1668.0521f, 69.845880f },
+    {  -919.2639f, 1708.5435f, 90.706980f },
+    {  -859.6215f, 1700.1927f, 90.706980f },
+    {  -864.6215f, 1626.0486f, 90.706980f },
+    {  -887.0070f, 1510.6216f, 90.706980f },
+    {  -950.3247f, 1506.3091f, 82.345860f },
+    { -1025.2448f, 1428.9288f, 74.512460f },
+    { -1077.8195f, 1401.0052f, 58.456898f },
+    { -1143.0608f, 1407.3785f, 51.040220f },
+    { -1197.0416f, 1471.4827f, 47.345768f },
+    { -1269.9913f, 1510.7257f, 47.345768f },
+    { -1352.6180f, 1566.7344f, 47.345768f },
+    { -1379.9115f, 1681.1302f, 47.345768f },
+    { -1304.0209f, 1763.3455f, 54.040237f },
+    { -1277.7882f, 1762.7223f, 55.956924f }
+} };
+
+// From wherever the climb ends, back to the cathedral square; it ends 2 yd above the ground.
+std::array<Position, 9> const RidingBatReturnPath = { {
+    { -1304.2361f, 1650.3646f, 64.760840f },
+    { -1410.2935f, 1638.5798f, 37.385273f },
+    { -1491.4410f, 1632.9705f, 32.079704f },
+    { -1578.6077f, 1633.1077f, 32.079704f },
+    { -1621.2517f, 1625.7865f, 29.663027f },
+    { -1637.1146f, 1616.4635f, 28.718570f },
+    { -1657.5747f, 1619.9254f, 25.357492f },
+    { -1665.6702f, 1630.5209f, 25.357492f },
+    { -1667.7274f, 1662.4740f, 22.607485f }
+} };
+
+// NullCreatureAI keeps this AI while the rider charms the bat (CreatureAI::OnCharmed would hand it
+// to PossessedAI). Every leg is a flying spline sent uncompressed (the lap spans ~500 yd), and each
+// arrival is watched in UpdateAI.
+struct npc_gilneas_captured_riding_bat : public NullCreatureAI
+{
+    npc_gilneas_captured_riding_bat(Creature* creature) : NullCreatureAI(creature)
+    {
+        SetFlying();
+    }
+
+    void PassengerBoarded(Unit* passenger, int8 /*seatId*/, bool apply) override
+    {
+        if (passenger->GetTypeId() != TYPEID_PLAYER)
+            return;
+
+        if (!apply)
+        {
+            // Set down, or gone some other way (logout, teleport): the bat goes with the rider.
+            _scheduler.CancelAll();
+            _stage = RIDING_BAT_LANDED;
+            me->DespawnOrUnsummon(RidingBatGoneMs);
+            return;
+        }
+
+        if (!_riderGuid.IsEmpty())
+            return;
+
+        _riderGuid = passenger->GetGUID();
+        SetFlying();
+
+        // Replaces the join event's spline to the seat table's offset.
+        passenger->m_movementInfo.transport.pos.Relocate(RidingBatSeat.GetPositionX(), RidingBatSeat.GetPositionY(),
+            RidingBatSeat.GetPositionZ(), 0.0f);
+
+        Movement::MoveSplineInit init(passenger);
+        init.DisableTransportPathTransformations();
+        init.MoveTo(RidingBatSeat.GetPositionX(), RidingBatSeat.GetPositionY(), RidingBatSeat.GetPositionZ(), false, true);
+        init.SetFacing(0.0f);
+        init.SetTransportEnter();
+        init.Launch();
+
+        // Held until it sets off, or the rider could walk it about.
+        me->SetControlled(true, UNIT_STATE_ROOT);
+        _scheduler.Schedule(RidingBatDepartMs, [this](TaskContext /*context*/)
+        {
+            me->SetControlled(false, UNIT_STATE_ROOT);
+            _stage = RIDING_BAT_OUTBOUND;
+            Fly(RidingBatOutboundPath.data(), RidingBatOutboundPath.size(), RidingBatSpeed, false);
+        });
+    }
+
+    void DoAction(int32 action) override
+    {
+        if (action != ACTION_RIDING_BAT_FLY_BACK || _stage > RIDING_BAT_CIRCLING || _riderGuid.IsEmpty())
+            return;
+
+        if (_stage == RIDING_BAT_WAITING)
+        {
+            _scheduler.CancelAll();
+            me->SetControlled(false, UNIT_STATE_ROOT);
+        }
+
+        // Straight up from where it is, then a short pause before the way back.
+        _stage = RIDING_BAT_CLIMBING;
+        Movement::MoveSplineInit init(me);
+        init.MoveTo(me->GetPositionX(), me->GetPositionY(), me->GetPositionZ() + RidingBatClimbHeight, false, true);
+        init.SetFly();
+        init.SetVelocity(RidingBatClimbSpeed);
+        init.Launch();
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+
+        if (!me->movespline->Finalized())
+            return;
+
+        switch (_stage)
+        {
+            case RIDING_BAT_OUTBOUND:
+                _stage = RIDING_BAT_FIRST_LAP;
+                Fly(RidingBatLap.data(), RidingBatLap.size(), RidingBatSpeed, false);
+                break;
+            case RIDING_BAT_FIRST_LAP:
+                // Launch puts the bat's own position, the last node, ahead of the rest as the start,
+                // so the cycle closes from the last node onto the first.
+                _stage = RIDING_BAT_CIRCLING;
+                Fly(RidingBatLap.data(), RidingBatLap.size() - 1, RidingBatSpeed, true);
+                break;
+            case RIDING_BAT_CLIMBING:
+                _stage = RIDING_BAT_AT_TOP;
+                _scheduler.Schedule(RidingBatTopPauseMs, [this](TaskContext /*context*/)
+                {
+                    _stage = RIDING_BAT_RETURNING;
+                    Fly(RidingBatReturnPath.data(), RidingBatReturnPath.size(), RidingBatReturnSpeed, false);
+                });
+                break;
+            case RIDING_BAT_RETURNING:
+                // PassengerBoarded takes it from here as the rider gets off.
+                _stage = RIDING_BAT_LANDED;
+                DoCastSelf(SPELL_RIDING_BAT_EJECT_ALL, true);
+                break;
+            default:
+                break;
+        }
+    }
+
+private:
+    // Flying from the start: the create shows it airborne, and it stays up the moment it is set down.
+    void SetFlying()
+    {
+        me->SetDisableGravity(true);
+        me->SetByteValue(UNIT_FIELD_BYTES_1, UNIT_BYTES_1_OFFSET_ANIM_TIER, UNIT_BYTE1_FLAG_ALWAYS_STAND | UNIT_BYTE1_FLAG_HOVER);
+    }
+
+    void Fly(Position const* nodes, size_t count, float speed, bool cyclic)
+    {
+        Movement::MoveSplineInit init(me);
+        // Launch overwrites the first point with the bat's own position.
+        init.Path().emplace_back(me->GetPositionX(), me->GetPositionY(), me->GetPositionZ());
+        for (size_t i = 0; i < count; ++i)
+            init.Path().emplace_back(nodes[i].GetPositionX(), nodes[i].GetPositionY(), nodes[i].GetPositionZ());
+        init.SetFly();
+        init.SetSmooth();
+        init.SetUncompressed();
+        if (cyclic)
+            init.SetCyclic();
+        init.SetVelocity(speed);
+        init.Launch();
+    }
+
+    TaskScheduler _scheduler;
+    ObjectGuid _riderGuid;
+    RidingBatStage _stage = RIDING_BAT_WAITING;
+};
+
+// 72849 - Fly Back
+class spell_gilneas_riding_bat_fly_back : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_riding_bat_fly_back);
+
+    void HandleDummy(SpellEffIndex /*effIndex*/)
+    {
+        Creature* bat = GetHitCreature();
+        if (bat && bat->IsAIEnabled)
+            bat->AI()->DoAction(ACTION_RIDING_BAT_FLY_BACK);
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget += SpellEffectFn(spell_gilneas_riding_bat_fly_back::HandleDummy, EFFECT_0, SPELL_EFFECT_DUMMY);
+    }
+};
+
 void AddSC_gilneas_c4()
 {
     RegisterCreatureAI(npc_gilneas_battle_liam);
@@ -3596,4 +3842,6 @@ void AddSC_gilneas_c4()
     RegisterCreatureAI(npc_gilneas_hunt_sylvanas);
     RegisterCreatureAI(npc_gilneas_hunt_general_warhowl);
     RegisterCreatureAI(npc_gilneas_hunt_high_executor_crenshaw);
+    RegisterCreatureAI(npc_gilneas_captured_riding_bat);
+    RegisterSpellScript(spell_gilneas_riding_bat_fly_back);
 }

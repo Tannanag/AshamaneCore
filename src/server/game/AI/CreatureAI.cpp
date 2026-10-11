@@ -272,6 +272,7 @@ bool CreatureAI::_EnterEvadeMode(EvadeReason /*why*/)
         return false;
 
     me->RemoveAurasOnEvade();
+    me->SheatheDrawnRangedWeapon();
 
     // sometimes bosses stuck in combat?
     me->DeleteThreatList();

@@ -25,6 +25,7 @@
 #include "CreatureAI.h"
 #include "CreatureAISelector.h"
 #include "CreatureGroups.h"
+#include "DB2Stores.h"
 #include "DatabaseEnv.h"
 #include "Formulas.h"
 #include "GameEventMgr.h"
@@ -196,7 +197,7 @@ m_groupLootTimer(0), m_PlayerDamageReq(0),
 _pickpocketLootRestore(0), m_corpseRemoveTime(0), m_respawnTime(0),
 m_respawnDelay(300), m_corpseDelay(60), m_wanderDistance(0.0f), m_boundaryCheckTime(2500), m_combatPulseTime(0), m_combatPulseDelay(0), m_reactState(REACT_AGGRESSIVE),
 m_defaultMovementType(IDLE_MOTION_TYPE), m_spawnId(UI64LIT(0)), m_equipmentId(0), m_originalEquipmentId(0), m_AlreadyCallAssistance(false),
-m_AlreadySearchedAssistance(false), m_regenHealth(true), m_cannotReachTarget(false), m_cannotReachTimer(0), m_AI_locked(false), m_meleeDamageSchoolMask(SPELL_SCHOOL_MASK_NORMAL),
+m_AlreadySearchedAssistance(false), m_regenHealth(true), m_cannotReachTarget(false), m_cannotReachTimer(0), m_rangedWeaponDrawn(false), m_AI_locked(false), m_meleeDamageSchoolMask(SPELL_SCHOOL_MASK_NORMAL),
 m_originalEntry(0), m_homePosition(), m_transportHomePosition(), m_creatureInfo(nullptr), m_creatureData(nullptr), m_waypointID(0), m_path_id(0), m_formation(nullptr),
 m_focusSpell(nullptr), m_focusDelay(0), m_shouldReacquireTarget(false), m_suppressedOrientation(0.0f), m_wildBattlePet(nullptr), m_disableHealthRegen(false)
 {
@@ -2398,6 +2399,62 @@ CreatureAddon const* Creature::GetCreatureAddon() const
     return sObjectMgr->GetCreatureTemplateAddon(GetCreatureTemplate()->Entry);
 }
 
+void Creature::DrawRangedWeaponForSpell(SpellInfo const* spellInfo)
+{
+    if (spellInfo->DmgClass != SPELL_DAMAGE_CLASS_RANGED || GetSheath() == SHEATH_STATE_RANGED || !IsInWorld())
+        return;
+
+    ItemEntry const* item = sItemStore.LookupEntry(GetVirtualItemId(RANGED_ATTACK));
+    if (!item || item->ClassID != ITEM_CLASS_WEAPON)
+        return;
+
+    switch (item->SubclassID)
+    {
+        case ITEM_SUBCLASS_WEAPON_BOW:
+        case ITEM_SUBCLASS_WEAPON_CROSSBOW:
+        case ITEM_SUBCLASS_WEAPON_GUN:
+        case ITEM_SUBCLASS_WEAPON_THROWN:
+        case ITEM_SUBCLASS_WEAPON_WAND:
+            break;
+        default:
+            return;
+    }
+
+    SetSheath(SHEATH_STATE_RANGED);
+    m_rangedWeaponDrawn = true;
+    SendSheathNow();
+}
+
+void Creature::SheatheDrawnRangedWeapon()
+{
+    if (!m_rangedWeaponDrawn)
+        return;
+
+    m_rangedWeaponDrawn = false;
+    CreatureAddon const* addon = GetCreatureAddon();
+    SetSheath(addon ? SheathState(addon->sheathState) : SHEATH_STATE_MELEE);
+    SendSheathNow();
+}
+
+// Sent now rather than with the map's object updates, so the weapon is in hand before the cast
+// or swing packets that follow.
+void Creature::SendSheathNow()
+{
+    if (!IsInWorld())
+        return;
+
+    GetMap()->RemoveUpdateObject(this);
+    UpdateDataMapType updates;
+    BuildUpdate(updates);
+    WorldPacket packet;
+    for (auto& update : updates)
+    {
+        update.second.BuildPacket(&packet);
+        update.first->SendDirectMessage(&packet);
+        packet.clear();
+    }
+}
+
 //creature_addon table
 bool Creature::LoadCreaturesAddon()
 {
@@ -2413,6 +2470,7 @@ bool Creature::LoadCreaturesAddon()
 
 	// UNIT_FIELD_BYTES_2 values
 	SetSheath(SheathState(creatureAddon->sheathState));
+    m_rangedWeaponDrawn = false;
     
     if (creatureAddon->emote != 0)
         SetUInt32Value(UNIT_NPC_EMOTESTATE, creatureAddon->emote);

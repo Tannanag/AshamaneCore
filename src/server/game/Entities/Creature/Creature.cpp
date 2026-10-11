@@ -2401,7 +2401,7 @@ CreatureAddon const* Creature::GetCreatureAddon() const
 
 void Creature::DrawRangedWeaponForSpell(SpellInfo const* spellInfo)
 {
-    if (spellInfo->DmgClass != SPELL_DAMAGE_CLASS_RANGED || GetSheath() == SHEATH_STATE_RANGED || !IsInWorld())
+    if (spellInfo->DmgClass != SPELL_DAMAGE_CLASS_RANGED || !IsInWorld())
         return;
 
     ItemEntry const* item = sItemStore.LookupEntry(GetVirtualItemId(RANGED_ATTACK));
@@ -2420,20 +2420,38 @@ void Creature::DrawRangedWeaponForSpell(SpellInfo const* spellInfo)
             return;
     }
 
-    SetSheath(SHEATH_STATE_RANGED);
-    m_rangedWeaponDrawn = true;
-    SendSheathNow();
+    // A unit holding a melee attack is shown with its hand slots, which are empty at the ranged
+    // sheath: the attack is dropped, the victim kept, until the next melee swing takes it up again.
+    if (HasUnitState(UNIT_STATE_MELEE_ATTACKING))
+        if (Unit* victim = GetVictim())
+            if (Attack(victim, false))
+                m_rangedWeaponDrawn = true;
+
+    if (GetSheath() != SHEATH_STATE_RANGED)
+    {
+        SetSheath(SHEATH_STATE_RANGED);
+        m_rangedWeaponDrawn = true;
+        SendSheathNow();
+    }
 }
 
-void Creature::SheatheDrawnRangedWeapon()
+void Creature::SheatheDrawnRangedWeapon(bool resumeMeleeAttack)
 {
     if (!m_rangedWeaponDrawn)
         return;
 
     m_rangedWeaponDrawn = false;
     CreatureAddon const* addon = GetCreatureAddon();
-    SetSheath(addon ? SheathState(addon->sheathState) : SHEATH_STATE_MELEE);
-    SendSheathNow();
+    SheathState rest = addon ? SheathState(addon->sheathState) : SHEATH_STATE_MELEE;
+    if (GetSheath() != rest)
+    {
+        SetSheath(rest);
+        SendSheathNow();
+    }
+
+    if (resumeMeleeAttack)
+        if (Unit* victim = GetVictim())
+            Attack(victim, true);
 }
 
 // Sent now rather than with the map's object updates, so the weapon is in hand before the cast

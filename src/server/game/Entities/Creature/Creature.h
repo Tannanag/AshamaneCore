@@ -296,10 +296,11 @@ class TC_GAME_API Creature : public Unit, public GridObject<Creature>, public Ma
         void SetCannotReachTarget(bool cannotReach) { if (cannotReach == m_cannotReachTarget) return; m_cannotReachTarget = cannotReach; m_cannotReachTimer = 0; }
         bool CanNotReachTarget() const { return m_cannotReachTarget; }
 
-        // The client draws a creature's ranged-slot weapon only at SHEATH_STATE_RANGED, so a ranged
-        // spell draws it first; the next melee swing or evade puts back the sheath it rests in.
+        // The client draws a creature's ranged-slot weapon only at SHEATH_STATE_RANGED and without a
+        // melee attack held, so a ranged spell draws it and drops the attack first; the next melee
+        // swing or evade puts back the sheath it rests in (the swing takes the attack up again).
         void DrawRangedWeaponForSpell(SpellInfo const* spellInfo);
-        void SheatheDrawnRangedWeapon();
+        void SheatheDrawnRangedWeapon(bool resumeMeleeAttack = false);
 
         void SetPosition(float x, float y, float z, float o);
         void SetPosition(const Position &pos) { SetPosition(pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ(), pos.GetOrientation()); }

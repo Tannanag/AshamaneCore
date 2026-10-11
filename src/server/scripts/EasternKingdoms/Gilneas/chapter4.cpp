@@ -3982,6 +3982,456 @@ class spell_gilneas_plague_barrel_launch : public SpellScript
     }
 };
 
+/*######
+## Quest 24920 - Slowing the Inevitable: the Forsaken Invaders running plague barrels and shooting plague, phase 188
+######*/
+
+// 56 Forsaken Invaders 38363 run plague barrels between the slime spigots and the catapults at 8 yd/s,
+// without end, over three networks of fixed points: from the spigots at (-1029, 1678) and (-1012, 1669)
+// down to the catapults west of them, from the spigot at (-912, 1645) (and the second one above) to the
+// ground south-west of it, and from the spigots at (-944, 1499) and (-927, 1509) to the ground east.
+// At a pickup point it holds EMOTE_STATE_LOOT, casts Summon Barrel 70349 1.2 s before leaving (the Empty
+// Plague Barrel 38366 casts Barrel Carry 70350 on it and rides in its hand), runs to its spigot, casts
+// Plague Barrel Transform 71830 on the barrel (which shows 71895) 1.3 s before leaving, and runs one of
+// the routes from there to a drop point, where it sets the barrel down. The barrel falls over 3 s later
+// and is gone when its minute is up. The invader then goes back, sometimes by a rest point, along one of
+// the routes to a pickup point, and every so often it lingers 10-27 s at a drop or rest point.
+// Each route is a choice among those that leave the point it stands on, all equally likely.
+enum ForsakenInvaders
+{
+    NPC_EMPTY_PLAGUE_BARREL                 = 38366,
+    SPELL_SUMMON_BARREL                     = 70349,
+    SPELL_BARREL_CARRY                      = 70350,
+    SPELL_PLAGUE_BARREL_TRANSFORM           = 71830,
+    SPELL_PLAGUE_BARREL_TRANSFORM_VISUAL    = 71895,
+    SPELL_SHOOT_PLAGUE                      = 72205,
+    ACTION_PLAGUE_BARREL_DROPPED            = 1,
+    POINT_PLAGUE_RUNNER_STOP                = 1
+};
+
+enum PlagueRunnerStopType : uint8
+{
+    PLAGUE_RUNNER_PICKUP,
+    PLAGUE_RUNNER_SPIGOT,
+    PLAGUE_RUNNER_DROP,
+    PLAGUE_RUNNER_REST
+};
+
+struct PlagueRunnerStop
+{
+    Position Pos;
+    PlagueRunnerStopType Type;
+    uint32 WaitMs;
+};
+
+// A route runs from any of From to the stop To through Path (neither end included).
+struct PlagueRunnerRoute
+{
+    std::vector<uint8> From;
+    uint8 To;
+    std::vector<Position> Path;
+};
+
+std::array<PlagueRunnerStop, 50> const PlagueRunnerStops = { {
+    { { -1025.6545f, 1684.0938f, 52.8064f }, PLAGUE_RUNNER_PICKUP, 3100 }, // 0
+    { { -1029.1666f, 1683.9445f, 52.8076f }, PLAGUE_RUNNER_PICKUP, 2600 }, // 1
+    { { -1029.4427f, 1685.3420f, 52.8069f }, PLAGUE_RUNNER_PICKUP, 3000 }, // 2
+    { { -1040.9567f, 1646.5885f, 52.6524f }, PLAGUE_RUNNER_PICKUP, 3200 }, // 3
+    { { -1026.5747f, 1643.2952f, 52.7717f }, PLAGUE_RUNNER_PICKUP, 3000 }, // 4
+    { { -1042.6685f, 1648.3368f, 52.6407f }, PLAGUE_RUNNER_PICKUP, 2500 }, // 5
+    { { -1042.0798f, 1646.8889f, 52.6409f }, PLAGUE_RUNNER_PICKUP, 3300 }, // 6
+    { { -926.0416f, 1626.5504f, 68.3555f }, PLAGUE_RUNNER_PICKUP, 3100 }, // 7
+    { { -928.0643f, 1626.4879f, 68.3561f }, PLAGUE_RUNNER_PICKUP, 3000 }, // 8
+    { { -939.1562f, 1626.5625f, 68.3542f }, PLAGUE_RUNNER_PICKUP, 3100 }, // 9
+    { { -938.5416f, 1626.8906f, 68.3561f }, PLAGUE_RUNNER_PICKUP, 3300 }, // 10
+    { { -938.1945f, 1627.4271f, 68.3586f }, PLAGUE_RUNNER_PICKUP, 2600 }, // 11
+    { { -1024.9913f, 1642.5521f, 52.7797f }, PLAGUE_RUNNER_PICKUP, 3000 }, // 12
+    { { -1024.0955f, 1639.8854f, 52.7811f }, PLAGUE_RUNNER_PICKUP, 2900 }, // 13
+    { { -964.7205f, 1530.2083f, 46.8587f }, PLAGUE_RUNNER_PICKUP, 3400 }, // 14
+    { { -964.3906f, 1530.2083f, 46.8696f }, PLAGUE_RUNNER_PICKUP, 2600 }, // 15
+    { { -965.8351f, 1529.1666f, 46.9169f }, PLAGUE_RUNNER_PICKUP, 2900 }, // 16
+    { { -1028.8900f, 1678.6500f, 52.8098f }, PLAGUE_RUNNER_SPIGOT, 4100 }, // 17
+    { { -1029.2100f, 1679.1700f, 52.8099f }, PLAGUE_RUNNER_SPIGOT, 4200 }, // 18
+    { { -1012.4774f, 1668.4531f, 52.8054f }, PLAGUE_RUNNER_SPIGOT, 3900 }, // 19
+    { { -1012.3400f, 1667.8600f, 52.8194f }, PLAGUE_RUNNER_SPIGOT, 3700 }, // 20
+    { { -1029.5538f, 1677.2310f, 52.8100f }, PLAGUE_RUNNER_SPIGOT, 4400 }, // 21
+    { { -911.6893f, 1644.6094f, 68.3920f }, PLAGUE_RUNNER_SPIGOT, 4300 }, // 22
+    { { -911.9827f, 1645.7552f, 68.3834f }, PLAGUE_RUNNER_SPIGOT, 3300 }, // 23
+    { { -912.1511f, 1644.7466f, 68.3979f }, PLAGUE_RUNNER_SPIGOT, 4400 }, // 24
+    { { -1011.5781f, 1667.7986f, 52.8959f }, PLAGUE_RUNNER_SPIGOT, 3500 }, // 25
+    { { -943.9393f, 1498.8438f, 45.3640f }, PLAGUE_RUNNER_SPIGOT, 4200 }, // 26
+    { { -927.2257f, 1509.4185f, 44.4279f }, PLAGUE_RUNNER_SPIGOT, 4300 }, // 27
+    { { -944.7830f, 1499.1200f, 45.2948f }, PLAGUE_RUNNER_SPIGOT, 3800 }, // 28
+    { { -1108.4844f, 1626.3195f, 32.5822f }, PLAGUE_RUNNER_DROP, 4500 }, // 29
+    { { -1125.5920f, 1658.9653f, 32.6174f }, PLAGUE_RUNNER_DROP, 1600 }, // 30
+    { { -1111.1060f, 1628.4028f, 32.4307f }, PLAGUE_RUNNER_DROP, 4500 }, // 31
+    { { -1119.9427f, 1641.2916f, 32.3133f }, PLAGUE_RUNNER_DROP, 4500 }, // 32
+    { { -1111.9185f, 1629.1024f, 32.3662f }, PLAGUE_RUNNER_DROP, 4400 }, // 33
+    { { -1122.3145f, 1643.4365f, 32.4370f }, PLAGUE_RUNNER_DROP, 4700 }, // 34
+    { { -1126.8837f, 1655.6562f, 32.4676f }, PLAGUE_RUNNER_DROP, 1500 }, // 35
+    { { -1000.2934f, 1598.0243f, 35.8852f }, PLAGUE_RUNNER_DROP, 3700 }, // 36
+    { { -995.5261f, 1600.6823f, 37.3319f }, PLAGUE_RUNNER_DROP, 4400 }, // 37
+    { { -984.2448f, 1565.6459f, 35.3229f }, PLAGUE_RUNNER_DROP, 3000 }, // 38
+    { { -985.8663f, 1567.6788f, 35.2216f }, PLAGUE_RUNNER_DROP, 3000 }, // 39
+    { { -989.4114f, 1566.6666f, 35.0513f }, PLAGUE_RUNNER_DROP, 3000 }, // 40
+    { { -991.0799f, 1596.5955f, 37.0826f }, PLAGUE_RUNNER_DROP, 2800 }, // 41
+    { { -996.0399f, 1600.2135f, 37.1198f }, PLAGUE_RUNNER_DROP, 2200 }, // 42
+    { { -890.5226f, 1536.2795f, 33.6050f }, PLAGUE_RUNNER_DROP, 2700 }, // 43
+    { { -880.2083f, 1568.9844f, 30.4659f }, PLAGUE_RUNNER_DROP, 2000 }, // 44
+    { { -911.1788f, 1569.4149f, 32.8563f }, PLAGUE_RUNNER_DROP, 2200 }, // 45
+    { { -1099.5600f, 1643.5800f, 33.3201f }, PLAGUE_RUNNER_REST, 2100 }, // 46
+    { { -1104.3300f, 1648.0000f, 31.0042f }, PLAGUE_RUNNER_REST, 3000 }, // 47
+    { { -872.0729f, 1529.5695f, 34.1548f }, PLAGUE_RUNNER_REST, 2000 }, // 48
+    { { -894.9609f, 1532.8896f, 35.4033f }, PLAGUE_RUNNER_REST, 3200 } // 49
+} };
+
+std::vector<PlagueRunnerRoute> const PlagueRunnerRoutes =
+{
+    { { 0 }, 17, { } },
+    { { 1 }, 18, { } },
+    { { 2 }, 18, { } },
+    { { 3 }, 19, { { -1031.7986f, 1658.2101f, 52.7721f }, { -1023.7708f, 1664.1719f, 52.8061f } } },
+    { { 4 }, 20, { } },
+    { { 13 }, 20, { } },
+    { { 5 }, 21, { } },
+    { { 6 }, 21, { } },
+    { { 12 }, 25, { { -1010.9618f, 1660.1285f, 53.0017f } } },
+    { { 7 }, 22, { } },
+    { { 8 }, 22, { } },
+    { { 9 }, 24, { } },
+    { { 10 }, 24, { { -918.8941f, 1637.2830f, 68.3983f } } },
+    { { 11 }, 23, { { -927.4705f, 1649.9601f, 68.4595f } } },
+    { { 14 }, 27, { } },
+    { { 15 }, 26, { { -939.6736f, 1507.6372f, 44.8932f } } },
+    { { 16 }, 28, { } },
+    { { 17 }, 29, { { -1053.6094f, 1691.8027f, 48.4381f }, { -1083.1598f, 1655.7709f, 36.2251f } } },
+    { { 18 }, 30, { { -1067.4827f, 1693.6875f, 44.4239f }, { -1085.3298f, 1679.8368f, 40.4594f }, { -1115.2882f, 1650.7361f, 31.0042f } } },
+    { { 18 }, 31, { { -1050.4462f, 1693.1041f, 49.6759f }, { -1067.4236f, 1689.3264f, 43.9965f }, { -1093.5695f, 1658.4115f, 36.3257f } } },
+    { { 19 }, 32, { { -1037.9810f, 1682.5278f, 52.8130f }, { -1045.0435f, 1690.0017f, 51.4216f }, { -1066.5087f, 1688.0330f, 44.0941f }, { -1081.9844f, 1672.4115f, 39.7218f } } },
+    { { 20 }, 33, { { -1042.0226f, 1686.5955f, 52.4746f }, { -1075.7413f, 1682.9688f, 41.8865f }, { -1084.8403f, 1667.2031f, 38.6267f }, { -1088.9323f, 1655.4062f, 36.0270f }, { -1104.6736f, 1638.1892f, 32.8580f } } },
+    { { 20 }, 36, { { -998.7949f, 1641.1924f, 52.1009f }, { -998.7257f, 1612.8334f, 40.9908f } } },
+    { { 21 }, 35, { { -1066.4323f, 1692.6702f, 44.6308f }, { -1088.5243f, 1672.6060f, 39.1815f }, { -1107.9584f, 1650.1910f, 31.0042f } } },
+    { { 21 }, 34, { { -1041.9062f, 1692.7500f, 52.2882f }, { -1065.6423f, 1698.9219f, 45.2467f }, { -1084.0156f, 1685.0635f, 41.1813f }, { -1106.1528f, 1662.5035f, 35.7069f } } },
+    { { 25 }, 37, { { -992.7622f, 1652.0938f, 54.2970f }, { -990.7570f, 1642.8923f, 52.3524f }, { -993.4792f, 1614.8091f, 42.1890f } } },
+    { { 22 }, 41, { { -938.0781f, 1656.6841f, 67.5224f }, { -964.1389f, 1658.5399f, 59.8200f }, { -977.5226f, 1636.7778f, 51.6842f }, { -981.0000f, 1619.5416f, 44.9981f }, { -982.1562f, 1601.7622f, 39.5100f } } },
+    { { 22 }, 38, { { -942.6649f, 1660.6094f, 66.1549f }, { -969.4358f, 1649.8594f, 58.0415f }, { -980.6927f, 1634.6180f, 49.9418f }, { -985.1367f, 1610.0088f, 41.5552f }, { -981.5364f, 1574.8264f, 33.5596f } } },
+    { { 23 }, 42, { { -927.7274f, 1652.3281f, 68.4398f }, { -951.6788f, 1661.5243f, 63.4469f }, { -975.7430f, 1645.8594f, 55.8148f }, { -972.6269f, 1647.8770f, 57.0436f } } },
+    { { 24 }, 40, { { -946.4236f, 1653.5695f, 66.3339f }, { -954.2101f, 1653.9445f, 61.3123f }, { -971.6406f, 1643.8507f, 56.5111f }, { -966.3242f, 1646.9307f, 58.8334f }, { -979.9305f, 1611.7327f, 42.7633f } } },
+    { { 24 }, 39, { { -938.3195f, 1658.5764f, 67.2576f }, { -952.5555f, 1661.8716f, 63.1526f }, { -972.6424f, 1651.7916f, 57.8552f }, { -976.8906f, 1641.0192f, 53.8520f }, { -977.0139f, 1621.5000f, 45.9352f }, { -980.3698f, 1588.8611f, 34.9359f } } },
+    { { 26 }, 43, { { -933.6059f, 1522.2882f, 45.8876f }, { -921.8038f, 1526.2483f, 41.7261f }, { -898.3577f, 1528.1406f, 37.0774f } } },
+    { { 27 }, 44, { } },
+    { { 27 }, 44, { { -893.3281f, 1523.6007f, 36.1018f }, { -879.3924f, 1537.8594f, 32.1166f } } },
+    { { 28 }, 45, { { -924.8143f, 1516.1406f, 44.9434f }, { -915.9827f, 1520.0625f, 40.8131f }, { -905.3247f, 1531.5209f, 37.5515f }, { -900.5503f, 1542.6771f, 33.1728f }, { -900.5312f, 1549.0122f, 31.8791f }, { -905.5747f, 1558.7344f, 32.5130f } } },
+    { { 28 }, 45, { { -900.5503f, 1542.6771f, 33.1728f }, { -900.5312f, 1549.0122f, 31.8791f }, { -905.5747f, 1558.7344f, 32.5130f } } },
+    { { 30 }, 46, { } },
+    { { 35 }, 47, { } },
+    { { 44 }, 48, { } },
+    { { 45 }, 49, { { -899.8229f, 1551.4930f, 32.0158f }, { -896.6805f, 1543.7500f, 31.9108f } } },
+    { { 46, 47, 33, 34, 29, 31, 32 }, 0, { { -1068.3820f, 1693.0399f, 44.1333f }, { -1042.2517f, 1690.5070f, 52.1751f }, { -1024.7500f, 1680.5955f, 52.8084f } } },
+    { { 46, 47, 33, 34, 29, 31, 32 }, 4, { { -1062.7396f, 1687.4392f, 44.9653f }, { -1042.5192f, 1689.1510f, 52.1659f }, { -1023.6337f, 1652.3091f, 52.7955f } } },
+    { { 46, 47, 33, 34, 29, 31, 32 }, 2, { { -1060.0586f, 1685.2578f, 45.3236f }, { -1046.6702f, 1690.3351f, 50.8608f } } },
+    { { 46, 47, 33, 34, 29, 31, 32 }, 5, { { -1058.1233f, 1682.3663f, 45.3107f }, { -1066.6016f, 1676.0440f, 41.9168f }, { -1042.9479f, 1685.5226f, 52.3366f }, { -1040.2188f, 1677.6024f, 52.8002f }, { -1038.6528f, 1653.8750f, 52.7082f } } },
+    { { 46, 47, 33, 34, 29, 31, 32 }, 5, { { -1058.1233f, 1682.3663f, 45.3107f }, { -1049.2014f, 1686.5104f, 49.6581f }, { -1042.9479f, 1685.5226f, 52.3366f }, { -1040.2188f, 1677.6024f, 52.8002f }, { -1038.6528f, 1653.8750f, 52.7082f } } },
+    { { 46, 47, 33, 34, 29, 31, 32 }, 1, { { -1072.4723f, 1685.0382f, 42.5701f }, { -1057.4913f, 1694.3872f, 47.3354f }, { -1044.5139f, 1688.4705f, 51.5836f }, { -1035.9358f, 1678.8594f, 52.8097f } } },
+    { { 46, 47, 33, 34, 29, 31, 32 }, 3, { { -1064.6459f, 1689.9810f, 44.7988f }, { -1043.5104f, 1691.2778f, 51.8121f }, { -1036.9618f, 1682.0903f, 52.8122f }, { -1036.4392f, 1660.5209f, 52.7525f } } },
+    { { 46, 47, 33, 34, 29, 31, 32 }, 6, { { -1070.3455f, 1698.3906f, 44.1886f }, { -1042.2207f, 1687.9902f, 52.3151f }, { -1036.4479f, 1658.3125f, 52.7432f } } },
+    { { 36, 37, 38, 39, 40, 41, 42 }, 7, { { -979.4305f, 1640.0573f, 52.7765f }, { -966.6215f, 1655.1510f, 59.0987f }, { -949.6007f, 1662.3247f, 64.0727f }, { -932.8559f, 1650.3663f, 68.3838f }, { -923.0660f, 1642.8767f, 68.4323f }, { -921.3021f, 1633.9392f, 68.3852f } } },
+    { { 36, 37, 38, 39, 40, 41, 42 }, 7, { { -979.4305f, 1640.0573f, 52.7765f }, { -923.0660f, 1642.8767f, 68.4323f }, { -921.3021f, 1633.9392f, 68.3852f } } },
+    { { 36, 37, 38, 39, 40, 41, 42 }, 9, { { -981.9202f, 1638.3750f, 51.6090f }, { -961.8802f, 1655.4861f, 59.7421f }, { -949.6545f, 1659.0104f, 64.3579f }, { -944.8733f, 1650.8212f, 67.3091f } } },
+    { { 36, 37, 38, 39, 40, 41, 42 }, 10, { { -979.7465f, 1641.2466f, 53.2428f }, { -956.4636f, 1663.6719f, 62.0102f }, { -948.3802f, 1661.8716f, 64.4772f }, { -942.0938f, 1640.1250f, 68.4185f } } },
+    { { 36, 37, 38, 39, 40, 41, 42 }, 8, { { -979.5364f, 1632.5052f, 49.2985f }, { -973.1753f, 1650.6615f, 57.5185f }, { -947.4896f, 1660.9861f, 64.8366f }, { -937.8212f, 1649.8872f, 68.1904f }, { -935.6753f, 1635.9305f, 68.4047f } } },
+    { { 36, 37, 38, 39, 40, 41, 42 }, 12, { { -992.7726f, 1630.5938f, 47.0603f }, { -991.8733f, 1641.6545f, 51.8983f }, { -996.5035f, 1647.5416f, 53.1688f }, { -1013.2639f, 1647.9462f, 52.8764f } } },
+    { { 36, 37, 38, 39, 40, 41, 42 }, 11, { { -984.2413f, 1649.2014f, 55.0752f }, { -970.0573f, 1663.7135f, 60.2974f }, { -946.1493f, 1667.6719f, 64.5529f } } },
+    { { 36, 37, 38, 39, 40, 41, 42 }, 13, { { -994.1823f, 1634.3854f, 48.4385f }, { -993.4670f, 1642.0312f, 52.0501f }, { -1016.3924f, 1638.7135f, 52.8085f } } },
+    { { 43, 48, 49 }, 14, { { -919.4028f, 1478.2188f, 43.1366f }, { -933.2066f, 1482.3716f, 45.5954f }, { -948.2969f, 1497.5173f, 45.2334f } } },
+    { { 43, 48, 49 }, 15, { { -904.2239f, 1498.1580f, 40.5286f }, { -916.8628f, 1513.6163f, 43.0763f }, { -933.2899f, 1515.6685f, 45.0566f }, { -956.7205f, 1522.2830f, 47.6756f } } },
+    { { 43, 48, 49 }, 16, { { -923.1094f, 1471.3403f, 42.5466f }, { -945.8125f, 1483.2812f, 46.6409f }, { -953.4618f, 1492.4810f, 45.3195f }, { -952.7500f, 1513.4410f, 47.9941f } } }
+};
+
+uint32 const PlagueRunnerStartMaxMs     = 8000;
+uint32 const PlagueRunnerSummonLeadMs   = 1200;  // Summon Barrel before leaving a pickup point
+uint32 const PlagueRunnerTransformLeadMs = 1300; // Plague Barrel Transform before leaving a spigot
+uint32 const PlagueRunnerLingerChance   = 20;    // percent, at a drop or rest point
+uint32 const PlagueRunnerLingerMinMs    = 10000;
+uint32 const PlagueRunnerLingerMaxMs    = 27000;
+uint32 const PlagueBarrelFallMs         = 3000;
+// Where the barrel sits in the invader's hand; the seat table would put it a yard under its feet.
+Position const PlagueBarrelSeat         = { 0.34645686f, 0.0f, 0.537747f };
+
+struct npc_gilneas_plague_barrel_runner : public ScriptedAI
+{
+    npc_gilneas_plague_barrel_runner(Creature* creature) : ScriptedAI(creature) { }
+
+    void InitializeAI() override
+    {
+        ScriptedAI::InitializeAI();
+        Start();
+    }
+
+    void JustRespawned() override
+    {
+        Start();
+    }
+
+    void EnterCombat(Unit* /*victim*/) override
+    {
+        _scheduler.CancelAll();
+        _arrivalPending = false;
+        me->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_ONESHOT_NONE);
+    }
+
+    // Home is the last stop reached, so after a fight the run picks up where it was left.
+    void JustReachedHome() override
+    {
+        _scheduler.CancelAll();
+        Arrive();
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        _scheduler.CancelAll();
+        if (Creature* barrel = ObjectAccessor::GetCreature(*me, _barrelGuid))
+            barrel->DespawnOrUnsummon();
+        _barrelGuid.Clear();
+    }
+
+    void PassengerBoarded(Unit* passenger, int8 /*seatId*/, bool apply) override
+    {
+        if (!apply)
+        {
+            if (passenger->GetGUID() == _barrelGuid)
+                _barrelGuid.Clear();
+            return;
+        }
+
+        if (passenger->GetEntry() != NPC_EMPTY_PLAGUE_BARREL)
+            return;
+
+        _barrelGuid = passenger->GetGUID();
+
+        // Replaces the join event's spline to the seat table's offset.
+        passenger->m_movementInfo.transport.pos.Relocate(PlagueBarrelSeat.GetPositionX(), PlagueBarrelSeat.GetPositionY(),
+            PlagueBarrelSeat.GetPositionZ(), 0.0f);
+
+        Movement::MoveSplineInit init(passenger);
+        init.DisableTransportPathTransformations();
+        init.MoveTo(PlagueBarrelSeat.GetPositionX(), PlagueBarrelSeat.GetPositionY(), PlagueBarrelSeat.GetPositionZ(), false, true);
+        init.SetFacing(0.0f);
+        init.SetTransportEnter();
+        init.Launch();
+    }
+
+    // Called from inside the movement generator, so the next leg is started from UpdateAI.
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type == EFFECT_MOTION_TYPE && id == POINT_PLAGUE_RUNNER_STOP)
+            _arrivalPending = true;
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (UpdateVictim())
+        {
+            DoMeleeAttackIfReady();
+            return;
+        }
+
+        if (me->IsInEvadeMode())
+            return;
+
+        if (_arrivalPending)
+        {
+            _arrivalPending = false;
+            _stop = _nextStop;
+            Arrive();
+        }
+
+        _scheduler.Update(diff);
+    }
+
+private:
+    void Start()
+    {
+        _scheduler.CancelAll();
+        _arrivalPending = false;
+        _barrelGuid.Clear();
+
+        Position const& home = me->GetHomePosition();
+        _stop = 0;
+        for (uint8 i = 1; i < PlagueRunnerStops.size(); ++i)
+            if (home.GetExactDist2dSq(&PlagueRunnerStops[i].Pos) < home.GetExactDist2dSq(&PlagueRunnerStops[_stop].Pos))
+                _stop = i;
+
+        _scheduler.Schedule(Milliseconds(urand(0, PlagueRunnerStartMaxMs)), [this](TaskContext /*context*/)
+        {
+            Arrive();
+        });
+    }
+
+    Creature* GetBarrel() const
+    {
+        Creature* barrel = ObjectAccessor::GetCreature(*me, _barrelGuid);
+        return barrel && barrel->GetVehicleBase() == me ? barrel : nullptr;
+    }
+
+    void Arrive()
+    {
+        PlagueRunnerStop const& stop = PlagueRunnerStops[_stop];
+        me->SetHomePosition(stop.Pos.GetPositionX(), stop.Pos.GetPositionY(), stop.Pos.GetPositionZ(), me->GetOrientation());
+
+        switch (stop.Type)
+        {
+            case PLAGUE_RUNNER_PICKUP:
+                if (_barrelGuid.IsEmpty())
+                {
+                    me->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_STATE_LOOT);
+                    _scheduler.Schedule(Milliseconds(stop.WaitMs - PlagueRunnerSummonLeadMs), [this](TaskContext /*context*/)
+                    {
+                        me->CastSpell(me, SPELL_SUMMON_BARREL, true);
+                    });
+                }
+                _scheduler.Schedule(Milliseconds(stop.WaitMs), [this](TaskContext /*context*/)
+                {
+                    me->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_ONESHOT_NONE);
+                    Depart();
+                });
+                return;
+            case PLAGUE_RUNNER_SPIGOT:
+                _scheduler.Schedule(Milliseconds(stop.WaitMs - PlagueRunnerTransformLeadMs), [this](TaskContext /*context*/)
+                {
+                    if (Creature* barrel = GetBarrel())
+                    {
+                        me->CastSpell(me, SPELL_PLAGUE_BARREL_TRANSFORM, true);
+                        barrel->CastSpell(barrel, SPELL_PLAGUE_BARREL_TRANSFORM_VISUAL, true);
+                    }
+                });
+                break;
+            case PLAGUE_RUNNER_DROP:
+                if (Creature* barrel = GetBarrel())
+                {
+                    _barrelGuid.Clear();
+                    barrel->ExitVehicle();
+                    if (barrel->IsAIEnabled)
+                        barrel->AI()->DoAction(ACTION_PLAGUE_BARREL_DROPPED);
+                }
+                break;
+            default:
+                break;
+        }
+
+        uint32 waitMs = stop.WaitMs;
+        if ((stop.Type == PLAGUE_RUNNER_DROP || stop.Type == PLAGUE_RUNNER_REST) && roll_chance_i(PlagueRunnerLingerChance))
+            waitMs = urand(PlagueRunnerLingerMinMs, PlagueRunnerLingerMaxMs);
+
+        _scheduler.Schedule(Milliseconds(waitMs), [this](TaskContext /*context*/)
+        {
+            Depart();
+        });
+    }
+
+    void Depart()
+    {
+        std::vector<PlagueRunnerRoute const*> routes;
+        for (PlagueRunnerRoute const& route : PlagueRunnerRoutes)
+            if (std::find(route.From.begin(), route.From.end(), _stop) != route.From.end())
+                routes.push_back(&route);
+
+        if (routes.empty())
+            return;
+
+        PlagueRunnerRoute const* route = Trinity::Containers::SelectRandomContainerElement(routes);
+        _nextStop = route->To;
+
+        // MoveSmoothPath replaces the first point with the invader's own position.
+        std::vector<Position> path;
+        path.reserve(route->Path.size() + 2);
+        path.push_back(me->GetPosition());
+        path.insert(path.end(), route->Path.begin(), route->Path.end());
+        path.push_back(PlagueRunnerStops[_nextStop].Pos);
+        me->GetMotionMaster()->MoveSmoothPath(POINT_PLAGUE_RUNNER_STOP, path.data(), path.size(), false);
+    }
+
+    TaskScheduler _scheduler;
+    ObjectGuid _barrelGuid;
+    uint8 _stop = 0;
+    uint8 _nextStop = 0;
+    bool _arrivalPending = false;
+};
+
+// 38366 - Empty Plague Barrel: climbs into the hand of the invader that summoned it, and falls over
+// a few seconds after it is set down.
+struct npc_gilneas_empty_plague_barrel : public NullCreatureAI
+{
+    npc_gilneas_empty_plague_barrel(Creature* creature) : NullCreatureAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        if (summoner->GetTypeId() == TYPEID_UNIT && summoner->IsVehicle())
+            me->CastSpell(summoner, SPELL_BARREL_CARRY, true);
+    }
+
+    void DoAction(int32 action) override
+    {
+        if (action != ACTION_PLAGUE_BARREL_DROPPED)
+            return;
+
+        _scheduler.Schedule(Milliseconds(PlagueBarrelFallMs), [this](TaskContext /*context*/)
+        {
+            if (me->IsAlive())
+                me->KillSelf();
+        });
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+    }
+
+private:
+    TaskScheduler _scheduler;
+};
+
+// 23 Forsaken Invaders on the west edge of the plague fields, holding plague guns, cast Shoot Plague
+// 72205 (2 s) at the ground 30 yd in front of them every 6.0-13.3 s, without turning.
+uint32 const ShootPlagueFirstMaxMs  = 13300;
+uint32 const ShootPlagueMinMs       = 6000;
+uint32 const ShootPlagueMaxMs       = 13300;
+
+struct npc_gilneas_plague_shooter : public ScriptedAI
+{
+    npc_gilneas_plague_shooter(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        _castTimer = urand(0, ShootPlagueFirstMaxMs);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (UpdateVictim())
+        {
+            DoMeleeAttackIfReady();
+            return;
+        }
+
+        if (_castTimer > diff)
+        {
+            _castTimer -= diff;
+            return;
+        }
+
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        // Not CAST_DIRECTLY, so the 2 s cast is kept.
+        me->CastSpell(me, SPELL_SHOOT_PLAGUE, TriggerCastFlags(TRIGGERED_FULL_MASK & ~TRIGGERED_CAST_DIRECTLY));
+        _castTimer = urand(ShootPlagueMinMs, ShootPlagueMaxMs);
+    }
+
+private:
+    uint32 _castTimer = 0;
+};
+
 void AddSC_gilneas_c4()
 {
     RegisterCreatureAI(npc_gilneas_battle_liam);
@@ -4013,4 +4463,7 @@ void AddSC_gilneas_c4()
     RegisterSpellScript(spell_gilneas_riding_bat_fly_back);
     RegisterCreatureAI(npc_gilneas_plague_field_catapult);
     RegisterSpellScript(spell_gilneas_plague_barrel_launch);
+    RegisterCreatureAI(npc_gilneas_plague_barrel_runner);
+    RegisterCreatureAI(npc_gilneas_empty_plague_barrel);
+    RegisterCreatureAI(npc_gilneas_plague_shooter);
 }

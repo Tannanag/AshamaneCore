@@ -34,6 +34,8 @@
 #include "SpellScript.h"
 #include "TemporarySummon.h"
 #include "Vehicle.h"
+#include <cmath>
+#include <limits>
 
 /*######
 ## Quest 24904 - The Battle for Gilneas City: Prince Liam's speech at the Livery Outpost gate, phase 187
@@ -2689,6 +2691,494 @@ class spell_gilneas_despawn_forsaken : public SpellScript
     }
 };
 
+/*######
+## Quest 24902 - The Hunt For Sylvanas: Tobias Mistmantle leads the player to the canal, phase 190
+######*/
+
+// Accepting the quest from Lorna Crowley 38611 makes her cast Forcecast Summon Tobias 72471 on the
+// player, who casts Summon Tobias 72470 (180 s). Tobias appears on the cathedral steps beside her
+// with a roar and "Let us go at once...", whispers the player to follow him and 12.5 s in leads the
+// way east at 6 yd/s: down the steps and round to the canal, a leap over it, Tobias Jump 76678
+// across the next one, a third leap, then along the court to the foot of the east stairs. There he
+// casts HFS General Dummy Forcecast 72475, which has the player cast HFS General Dummy 72474 at the
+// Forsaken General (its own SmartAI yells), answers it, climbs the stairs, walks the top of the
+// wall west and leaps down into the water with "Quick! Hide in the water!". The Sylvanas scene
+// starts from that landing.
+// He stops whenever the player is more than 32 yd away and walks on once the player is within
+// 30 yd; a leg that is due while the player is that far waits the same way.
+enum TheHuntForSylvanas
+{
+    QUEST_THE_HUNT_FOR_SYLVANAS             = 24902,
+    NPC_LORNA_CROWLEY_HUNT                  = 38611,
+    NPC_TOBIAS_MISTMANTLE_HUNT              = 38507,
+
+    SPELL_FORCECAST_SUMMON_TOBIAS           = 72471,
+    SPELL_SUMMON_TOBIAS_HUNT                = 72470,
+    SPELL_HFS_GENERAL_DUMMY_FORCECAST       = 72475,
+    SPELL_TOBIAS_JUMP                       = 76678,
+
+    SAY_TOBIAS_LET_US_GO                    = 0,
+    SAY_TOBIAS_FOLLOW                       = 1,
+    SAY_TOBIAS_NOT_BE_SEEN                  = 2,
+    SAY_TOBIAS_DID_YOU_HEAR                 = 3,
+    SAY_TOBIAS_HIDE_IN_THE_WATER            = 4,
+
+    POINT_TOBIAS_HUNT_WALK                  = 1,
+    POINT_TOBIAS_HUNT_LEAP                  = 2
+};
+
+enum TobiasHuntStage : uint8
+{
+    TOBIAS_STAGE_DOWN_THE_STEPS,    // walk to the canal
+    TOBIAS_STAGE_FIRST_LEAP,
+    TOBIAS_STAGE_TOBIAS_JUMP,       // 76678, destination from spell_target_position
+    TOBIAS_STAGE_TO_SECOND_LEAP,
+    TOBIAS_STAGE_SECOND_LEAP,
+    TOBIAS_STAGE_TO_THE_STAIRS,
+    TOBIAS_STAGE_UP_THE_STAIRS,
+    TOBIAS_STAGE_INTO_THE_WATER,
+    TOBIAS_STAGE_NONE
+};
+
+// The spell's own destination is 50 yd behind the player.
+Position const TobiasHuntSummonPos          = { -1654.909f, 1603.089f, 23.214f, 4.0526f };
+
+std::vector<Position> const TobiasDownTheStepsPath =
+{
+    { -1655.791f, 1604.160f, 23.128f },
+    { -1657.541f, 1607.410f, 23.120f },
+    { -1661.291f, 1610.160f, 21.128f },
+    { -1663.291f, 1615.160f, 20.490f },
+    { -1659.041f, 1620.910f, 20.490f },
+    { -1650.291f, 1620.660f, 20.490f },
+    { -1641.541f, 1617.910f, 20.409f },
+    { -1629.172f, 1613.231f, 20.488f }
+};
+std::vector<Position> const TobiasToSecondLeapPath =
+{
+    { -1568.589f, 1623.524f, 20.496f },
+    { -1562.839f, 1623.024f, 20.639f },
+    { -1557.688f, 1622.509f, 20.729f }
+};
+std::vector<Position> const TobiasToTheStairsPath =
+{
+    { -1532.051f, 1612.030f, 20.486f },
+    { -1523.491f, 1608.820f, 20.486f },
+    { -1521.741f, 1608.320f, 20.486f },
+    { -1501.179f, 1584.014f, 20.485f },
+    { -1497.184f, 1579.778f, 20.485f },
+    { -1490.689f, 1576.042f, 20.486f }
+};
+std::vector<Position> const TobiasUpTheStairsPath =
+{
+    { -1500.058f, 1577.252f, 20.485f },
+    { -1503.558f, 1576.752f, 20.485f },
+    { -1509.808f, 1578.752f, 23.108f },
+    { -1511.808f, 1579.252f, 24.084f },
+    { -1517.308f, 1580.752f, 25.950f },
+    { -1521.643f, 1581.848f, 26.535f },
+    { -1525.393f, 1582.848f, 26.538f },
+    { -1529.393f, 1580.348f, 26.542f },
+    { -1531.143f, 1579.348f, 26.543f },
+    { -1538.393f, 1574.848f, 29.129f },
+    { -1540.491f, 1573.471f, 29.206f },
+    { -1545.516f, 1570.324f, 29.201f },
+    { -1547.387f, 1569.220f, 29.201f },
+    { -1553.137f, 1567.470f, 29.221f },
+    { -1555.205f, 1566.943f, 29.201f },
+    { -1556.910f, 1566.703f, 29.201f },
+    { -1558.410f, 1566.703f, 29.201f },
+    { -1560.910f, 1566.203f, 29.201f },
+    { -1564.660f, 1562.203f, 29.201f },
+    { -1565.215f, 1559.647f, 29.201f },
+    { -1565.465f, 1557.147f, 29.201f },
+    { -1565.715f, 1555.647f, 29.220f },
+    { -1566.215f, 1552.647f, 29.222f },
+    { -1567.323f, 1550.990f, 29.211f },
+    { -1569.573f, 1548.490f, 29.201f },
+    { -1571.573f, 1545.990f, 29.201f },
+    { -1573.573f, 1543.990f, 29.208f },
+    { -1578.323f, 1539.240f, 29.283f },
+    { -1585.422f, 1532.222f, 29.283f },
+    { -1586.651f, 1531.046f, 29.283f },
+    { -1591.151f, 1529.046f, 29.283f },
+    { -1594.290f, 1529.721f, 29.242f },
+    { -1598.770f, 1531.303f, 29.233f },
+    { -1603.020f, 1532.803f, 29.229f },
+    { -1609.750f, 1535.884f, 29.219f }
+};
+
+// Leaps: landing spot (with the facing he turns to on landing, where he stops there), speed along
+// the arc and the upward speed that gives its height (3.0, 2.9 and 0.5 yd).
+Position const TobiasFirstLeapPos           = { -1589.100f, 1606.640f, 21.599f, 1.1345f };
+float const TobiasFirstLeapSpeedXY          = 16.0f;
+float const TobiasFirstLeapSpeedZ           = 10.76f;
+Position const TobiasJumpLandingPos         = { -1578.490f, 1628.040f, 20.610f };
+Position const TobiasSecondLeapPos          = { -1541.380f, 1615.750f, 20.486f };
+float const TobiasSecondLeapSpeedXY         = 16.0f;
+float const TobiasSecondLeapSpeedZ          = 10.65f;
+Position const TobiasWaterPos               = { -1617.578f, 1531.641f, 26.234f, float(M_PI / 2) };
+float const TobiasWaterLeapSpeedXY          = 24.0f;
+float const TobiasWaterLeapSpeedZ           = 4.39f;
+
+float const TobiasCanalFacing               = 6.0737f;
+float const TobiasStairsFacing              = 1.4137f;
+float const TobiasRunSpeed                  = 6.0f;
+float const TobiasWaitDistance              = 32.0f;
+float const TobiasResumeDistance            = 30.0f;
+float const TobiasArrivalTolerance          = 2.0f;
+
+Milliseconds const TobiasFirstLineMs(0);
+Milliseconds const TobiasFollowWhisperMs(7000);
+Milliseconds const TobiasSetOffMs(12500);
+Milliseconds const TobiasArrivalLineMs(100);
+Milliseconds const TobiasCanalWaitMs(6700);
+Milliseconds const TobiasFirstLeapWaitMs(11000);
+Milliseconds const TobiasGeneralForcecastMs(2100);
+Milliseconds const TobiasDidYouHearMs(13000);
+Milliseconds const TobiasStairsWaitMs(19000);
+Milliseconds const TobiasPlayerCheckMs(500);
+float const TobiasOldSummonSearchRange      = 100.0f;
+
+struct npc_gilneas_tobias_hunt : public ScriptedAI
+{
+    npc_gilneas_tobias_hunt(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        Player* player = summoner->ToPlayer();
+        if (!player)
+            return;
+
+        _playerGuid = player->GetGUID();
+
+        // One Tobias per player: one left over from an abandoned try goes.
+        std::list<Creature*> others;
+        me->GetCreatureListWithEntryInGrid(others, NPC_TOBIAS_MISTMANTLE_HUNT, TobiasOldSummonSearchRange);
+        for (Creature* other : others)
+            if (other != me && other->GetOwnerGUID() == _playerGuid)
+                other->DespawnOrUnsummon();
+
+        // His route passes the Forsaken by the canal.
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+        me->SetSpeed(MOVE_RUN, TobiasRunSpeed);
+        me->SetWalk(false);
+
+        _scheduler.Schedule(TobiasFirstLineMs, [this](TaskContext /*context*/)
+        {
+            Talk(SAY_TOBIAS_LET_US_GO, GetPlayer());
+        });
+        _scheduler.Schedule(TobiasFollowWhisperMs, [this](TaskContext /*context*/)
+        {
+            Talk(SAY_TOBIAS_FOLLOW, GetPlayer());
+        });
+        _scheduler.Schedule(TobiasSetOffMs, [this](TaskContext /*context*/)
+        {
+            StartStage(TOBIAS_STAGE_DOWN_THE_STEPS);
+        });
+        _scheduler.Schedule(TobiasPlayerCheckMs, [this](TaskContext context)
+        {
+            CheckPlayer();
+            context.Repeat();
+        });
+    }
+
+    // Arrival informs from inside MotionMaster, and a stopped or replaced leg informs too: only
+    // note it here and check it in UpdateAI.
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type != EFFECT_MOTION_TYPE || !_moving || _paused)
+            return;
+
+        if (id == POINT_TOBIAS_HUNT_WALK || id == POINT_TOBIAS_HUNT_LEAP || id == EVENT_JUMP)
+            _moveEnded = true;
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+
+        if (!_moveEnded)
+            return;
+
+        _moveEnded = false;
+        if (!_moving || _paused)
+            return;
+
+        if (me->GetExactDist2d(_legEnd) > TobiasArrivalTolerance)
+        {
+            // Cut short without reaching the end: carry on from where he stands.
+            if (_walking)
+                ResumeWalk();
+            else
+                me->GetMotionMaster()->MoveJump(_legEnd.GetPositionX(), _legEnd.GetPositionY(), _legEnd.GetPositionZ(), 0.0f,
+                    TobiasFirstLeapSpeedXY, TobiasFirstLeapSpeedZ, POINT_TOBIAS_HUNT_LEAP);
+            return;
+        }
+
+        _moving = false;
+        _walking = false;
+        Arrived();
+    }
+
+private:
+    Player* GetPlayer() const
+    {
+        return ObjectAccessor::GetPlayer(*me, _playerGuid);
+    }
+
+    void CheckPlayer()
+    {
+        Player* player = GetPlayer();
+        if (!player || player->GetQuestStatus(QUEST_THE_HUNT_FOR_SYLVANAS) == QUEST_STATUS_NONE)
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        float const dist = me->GetExactDist(player);
+        if (_walking && !_paused && dist > TobiasWaitDistance)
+        {
+            _paused = true;
+            me->StopMoving();
+        }
+        else if (_paused && dist <= TobiasResumeDistance)
+        {
+            _paused = false;
+            ResumeWalk();
+        }
+        else if (_heldStage != TOBIAS_STAGE_NONE && dist <= TobiasResumeDistance)
+        {
+            TobiasHuntStage const stage = _heldStage;
+            _heldStage = TOBIAS_STAGE_NONE;
+            StartStage(stage);
+        }
+    }
+
+    void StartStage(TobiasHuntStage stage)
+    {
+        _stage = stage;
+
+        Player* player = GetPlayer();
+        if (player && me->GetExactDist(player) > TobiasWaitDistance)
+        {
+            _heldStage = stage;
+            return;
+        }
+
+        switch (stage)
+        {
+            case TOBIAS_STAGE_DOWN_THE_STEPS:
+                StartWalk(TobiasDownTheStepsPath);
+                break;
+            case TOBIAS_STAGE_FIRST_LEAP:
+                StartLeap(TobiasFirstLeapPos, TobiasFirstLeapSpeedXY, TobiasFirstLeapSpeedZ);
+                break;
+            case TOBIAS_STAGE_TOBIAS_JUMP:
+                _legEnd = TobiasJumpLandingPos;
+                _moving = true;
+                me->CastSpell(nullptr, SPELL_TOBIAS_JUMP, true);
+                break;
+            case TOBIAS_STAGE_TO_SECOND_LEAP:
+                StartWalk(TobiasToSecondLeapPath);
+                break;
+            case TOBIAS_STAGE_SECOND_LEAP:
+                StartLeap(TobiasSecondLeapPos, TobiasSecondLeapSpeedXY, TobiasSecondLeapSpeedZ);
+                break;
+            case TOBIAS_STAGE_TO_THE_STAIRS:
+                StartWalk(TobiasToTheStairsPath);
+                break;
+            case TOBIAS_STAGE_UP_THE_STAIRS:
+                StartWalk(TobiasUpTheStairsPath);
+                break;
+            case TOBIAS_STAGE_INTO_THE_WATER:
+                StartLeap(TobiasWaterPos, TobiasWaterLeapSpeedXY, TobiasWaterLeapSpeedZ);
+                _scheduler.Schedule(TobiasArrivalLineMs, [this](TaskContext /*context*/)
+                {
+                    Talk(SAY_TOBIAS_HIDE_IN_THE_WATER, GetPlayer());
+                });
+                break;
+            default:
+                break;
+        }
+    }
+
+    void Arrived()
+    {
+        switch (_stage)
+        {
+            case TOBIAS_STAGE_DOWN_THE_STEPS:
+                me->SetFacingTo(TobiasCanalFacing);
+                _scheduler.Schedule(TobiasArrivalLineMs, [this](TaskContext /*context*/)
+                {
+                    Talk(SAY_TOBIAS_NOT_BE_SEEN, GetPlayer());
+                });
+                _scheduler.Schedule(TobiasCanalWaitMs, [this](TaskContext /*context*/)
+                {
+                    StartStage(TOBIAS_STAGE_FIRST_LEAP);
+                });
+                break;
+            case TOBIAS_STAGE_FIRST_LEAP:
+                me->SetFacingTo(TobiasFirstLeapPos.GetOrientation());
+                _scheduler.Schedule(TobiasFirstLeapWaitMs, [this](TaskContext /*context*/)
+                {
+                    StartStage(TOBIAS_STAGE_TOBIAS_JUMP);
+                });
+                break;
+            case TOBIAS_STAGE_TOBIAS_JUMP:
+                StartStage(TOBIAS_STAGE_TO_SECOND_LEAP);
+                break;
+            case TOBIAS_STAGE_TO_SECOND_LEAP:
+                StartStage(TOBIAS_STAGE_SECOND_LEAP);
+                break;
+            case TOBIAS_STAGE_SECOND_LEAP:
+                StartStage(TOBIAS_STAGE_TO_THE_STAIRS);
+                break;
+            case TOBIAS_STAGE_TO_THE_STAIRS:
+                me->SetFacingTo(TobiasStairsFacing);
+                _scheduler.Schedule(TobiasGeneralForcecastMs, [this](TaskContext /*context*/)
+                {
+                    // Its target is his master, the player.
+                    me->CastSpell(nullptr, SPELL_HFS_GENERAL_DUMMY_FORCECAST, true);
+                });
+                _scheduler.Schedule(TobiasDidYouHearMs, [this](TaskContext /*context*/)
+                {
+                    Talk(SAY_TOBIAS_DID_YOU_HEAR, GetPlayer());
+                });
+                _scheduler.Schedule(TobiasStairsWaitMs, [this](TaskContext /*context*/)
+                {
+                    StartStage(TOBIAS_STAGE_UP_THE_STAIRS);
+                });
+                break;
+            case TOBIAS_STAGE_UP_THE_STAIRS:
+                StartStage(TOBIAS_STAGE_INTO_THE_WATER);
+                break;
+            case TOBIAS_STAGE_INTO_THE_WATER:
+                me->SetFacingTo(TobiasWaterPos.GetOrientation());
+                _stage = TOBIAS_STAGE_NONE;
+                break;
+            default:
+                break;
+        }
+    }
+
+    void StartWalk(std::vector<Position> const& nodes)
+    {
+        _leg.clear();
+        _leg.push_back(me->GetPosition());
+        _leg.insert(_leg.end(), nodes.begin(), nodes.end());
+        _legEnd = nodes.back();
+        _moving = true;
+        _walking = true;
+        LaunchWalk(nodes.begin(), nodes.end());
+    }
+
+    void StartLeap(Position const& dest, float speedXY, float speedZ)
+    {
+        _legEnd = dest;
+        _moving = true;
+        me->GetMotionMaster()->MoveJump(dest.GetPositionX(), dest.GetPositionY(), dest.GetPositionZ(), 0.0f,
+            speedXY, speedZ, POINT_TOBIAS_HUNT_LEAP);
+    }
+
+    // Walk on from the far end of the stretch of the leg he stands on.
+    void ResumeWalk()
+    {
+        size_t next = _leg.size() - 1;
+        float best = std::numeric_limits<float>::max();
+        for (size_t i = 0; i + 1 < _leg.size(); ++i)
+        {
+            float const dist = DistToSegment2d(_leg[i], _leg[i + 1]);
+            if (dist < best)
+            {
+                best = dist;
+                next = i + 1;
+            }
+        }
+
+        // A zero-length first step makes a broken spline.
+        while (next < _leg.size() && me->GetExactDist2d(_leg[next]) < 0.5f)
+            ++next;
+
+        if (next >= _leg.size())
+        {
+            _moveEnded = true;
+            return;
+        }
+
+        LaunchWalk(_leg.begin() + next, _leg.end());
+    }
+
+    void LaunchWalk(std::vector<Position>::const_iterator first, std::vector<Position>::const_iterator last)
+    {
+        // MoveSmoothPath overwrites the first point with the mover's own position.
+        std::vector<Position> path;
+        path.push_back(me->GetPosition());
+        path.insert(path.end(), first, last);
+
+        me->SetWalk(false);
+        me->GetMotionMaster()->MoveSmoothPath(POINT_TOBIAS_HUNT_WALK, path.data(), path.size(), false);
+    }
+
+    float DistToSegment2d(Position const& a, Position const& b) const
+    {
+        float const dx = b.GetPositionX() - a.GetPositionX();
+        float const dy = b.GetPositionY() - a.GetPositionY();
+        float const len2 = dx * dx + dy * dy;
+        float t = 0.0f;
+        if (len2 > 0.0f)
+            t = std::min(1.0f, std::max(0.0f, ((me->GetPositionX() - a.GetPositionX()) * dx + (me->GetPositionY() - a.GetPositionY()) * dy) / len2));
+
+        return std::hypot(a.GetPositionX() + dx * t - me->GetPositionX(), a.GetPositionY() + dy * t - me->GetPositionY());
+    }
+
+    TaskScheduler _scheduler;
+    ObjectGuid _playerGuid;
+    std::vector<Position> _leg;
+    Position _legEnd;
+    TobiasHuntStage _stage = TOBIAS_STAGE_NONE;
+    TobiasHuntStage _heldStage = TOBIAS_STAGE_NONE;
+    bool _moving = false;
+    bool _walking = false;
+    bool _paused = false;
+    bool _moveEnded = false;
+};
+
+// 72470 - Summon Tobias
+class spell_gilneas_summon_tobias_hunt : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_summon_tobias_hunt);
+
+    void SetDest(SpellDestination& dest)
+    {
+        dest.Relocate(TobiasHuntSummonPos);
+    }
+
+    void Register() override
+    {
+        OnDestinationTargetSelect += SpellDestinationTargetSelectFn(spell_gilneas_summon_tobias_hunt::SetDest, EFFECT_0, TARGET_DEST_DEST_BACK);
+    }
+};
+
+class player_gilneas_hunt_tobias : public PlayerScript
+{
+public:
+    player_gilneas_hunt_tobias() : PlayerScript("player_gilneas_hunt_tobias") { }
+
+    void OnQuestAccept(Player* player, Quest const* quest) override
+    {
+        if (quest->GetQuestId() != QUEST_THE_HUNT_FOR_SYLVANAS)
+            return;
+
+        // Lorna's forcecast has the player cast the summon; without her in reach, cast it directly.
+        if (Creature* lorna = player->FindNearestCreature(NPC_LORNA_CROWLEY_HUNT, 40.0f))
+            lorna->CastSpell(player, SPELL_FORCECAST_SUMMON_TOBIAS, true);
+        else
+            player->CastSpell(player, SPELL_SUMMON_TOBIAS_HUNT, true);
+    }
+};
+
 void AddSC_gilneas_c4()
 {
     RegisterCreatureAI(npc_gilneas_battle_liam);
@@ -2710,4 +3200,7 @@ void AddSC_gilneas_c4()
     RegisterCreatureAI(npc_gilneas_battle_genn);
     RegisterCreatureAI(npc_gilneas_battle_liam_sylvanas);
     RegisterSpellScript(spell_gilneas_despawn_forsaken);
+    RegisterCreatureAI(npc_gilneas_tobias_hunt);
+    RegisterSpellScript(spell_gilneas_summon_tobias_hunt);
+    new player_gilneas_hunt_tobias();
 }

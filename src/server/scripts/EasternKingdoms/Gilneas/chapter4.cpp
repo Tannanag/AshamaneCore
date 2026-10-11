@@ -37,6 +37,7 @@
 #include "Vehicle.h"
 #include <cmath>
 #include <limits>
+#include <unordered_map>
 
 /*######
 ## Quest 24904 - The Battle for Gilneas City: Prince Liam's speech at the Livery Outpost gate, phase 187
@@ -3815,6 +3816,172 @@ class spell_gilneas_riding_bat_fly_back : public SpellScript
     }
 };
 
+/*######
+## Quest 24920 - Slowing the Inevitable: the Forsaken Catapults hurling plague at the city, phase 188
+######*/
+
+// Fifteen of the Forsaken Catapults 38287 on the west edge of the plague fields hurl plague barrels
+// at Gilneas City: a 2 s Plague Barrel Launch (71526 on six of them, 71804 on the rest; the two
+// differ only in id) every 3.6-8.5 s, without turning, onto one of 40 fixed points in the city.
+// Each throws only at the points 60-150 yd away within 35 degrees of the way it faces. The other
+// catapults, the eight that patrol among them, never throw.
+// The AI is passive: a bombed catapult does not turn on anyone, it keeps throwing (or walking).
+enum ForsakenCatapults
+{
+    SPELL_PLAGUE_BARREL_LAUNCH_A        = 71526,
+    SPELL_PLAGUE_BARREL_LAUNCH_B        = 71804
+};
+
+std::unordered_map<ObjectGuid::LowType, uint32> const PlagueCatapultSpells =
+{
+    { 803352, SPELL_PLAGUE_BARREL_LAUNCH_A }, { 803361, SPELL_PLAGUE_BARREL_LAUNCH_A },
+    { 803384, SPELL_PLAGUE_BARREL_LAUNCH_A }, { 803812, SPELL_PLAGUE_BARREL_LAUNCH_A },
+    { 803845, SPELL_PLAGUE_BARREL_LAUNCH_A }, { 803848, SPELL_PLAGUE_BARREL_LAUNCH_A },
+    { 803304, SPELL_PLAGUE_BARREL_LAUNCH_B }, { 803320, SPELL_PLAGUE_BARREL_LAUNCH_B },
+    { 803337, SPELL_PLAGUE_BARREL_LAUNCH_B }, { 803343, SPELL_PLAGUE_BARREL_LAUNCH_B },
+    { 803354, SPELL_PLAGUE_BARREL_LAUNCH_B }, { 803363, SPELL_PLAGUE_BARREL_LAUNCH_B },
+    { 803801, SPELL_PLAGUE_BARREL_LAUNCH_B }, { 803802, SPELL_PLAGUE_BARREL_LAUNCH_B },
+    { 803807, SPELL_PLAGUE_BARREL_LAUNCH_B }
+};
+
+uint32 const PlagueCatapultFirstMaxMs   = 8500;
+uint32 const PlagueCatapultMinMs        = 3600;
+uint32 const PlagueCatapultMaxMs        = 8500;
+float const PlagueBarrelMinDist         = 60.0f;
+float const PlagueBarrelMaxDist         = 150.0f;
+float const PlagueBarrelHalfArc         = float(M_PI) * 35.0f / 180.0f;
+
+std::array<Position, 40> const PlagueBarrelTargets = { {
+    { -1416.9479f, 1630.8091f, 20.750320f },
+    { -1410.1320f, 1612.7535f, 20.748743f },
+    { -1403.9271f, 1648.6580f, 20.751266f },
+    { -1400.8438f, 1564.9166f, 20.674310f },
+    { -1399.1823f, 1588.7916f, 20.751139f },
+    { -1398.1024f, 1637.9010f, 19.374134f },
+    { -1397.9098f, 1485.2170f, 31.834724f },
+    { -1397.5851f, 1737.5990f, 33.061380f },
+    { -1395.7048f, 1539.2952f, 20.751703f },
+    { -1393.0817f, 1609.8820f, 20.744328f },
+    { -1392.2048f, 1619.3264f, -0.944207f },
+    { -1389.8959f, 1723.8473f, 14.735435f },
+    { -1389.4062f, 1698.8091f, 15.998345f },
+    { -1388.0625f, 1704.8785f, 33.085420f },
+    { -1387.5192f, 1578.8351f, 20.749111f },
+    { -1386.7952f, 1648.4670f, 11.290732f },
+    { -1385.4827f, 1552.6163f, 20.731640f },
+    { -1384.7639f, 1599.4740f, 7.565192f },
+    { -1384.1024f, 1510.8281f, 20.757770f },
+    { -1382.4791f, 1472.0452f, 36.649178f },
+    { -1380.0000f, 1582.0834f, 5.201348f },
+    { -1379.5382f, 1530.6598f, 20.747690f },
+    { -1378.6041f, 1683.5469f, 0.014713f },
+    { -1377.6285f, 1457.1198f, 59.486010f },
+    { -1376.3733f, 1564.7587f, 8.171156f },
+    { -1373.9080f, 1712.5677f, 27.159407f },
+    { -1370.9791f, 1641.1598f, 0.161117f },
+    { -1370.0122f, 1541.3177f, 4.489571f },
+    { -1370.0035f, 1431.5173f, 35.555916f },
+    { -1365.6719f, 1517.9445f, 0.283070f },
+    { -1365.0087f, 1598.7014f, 0.015951f },
+    { -1364.3229f, 1475.7361f, 18.356280f },
+    { -1364.2622f, 1457.3733f, 33.002834f },
+    { -1364.2483f, 1466.3004f, 27.535723f },
+    { -1362.0851f, 1727.4219f, 29.469852f },
+    { -1359.3438f, 1720.3560f, 13.312428f },
+    { -1357.3872f, 1557.8750f, 0.051434f },
+    { -1345.3281f, 1443.0416f, 16.499422f },
+    { -1345.0104f, 1735.1945f, 39.244990f },
+    { -1337.4132f, 1495.1146f, 21.277248f }
+} };
+
+struct npc_gilneas_plague_field_catapult : public NullCreatureAI
+{
+    npc_gilneas_plague_field_catapult(Creature* creature) : NullCreatureAI(creature) { }
+
+    void InitializeAI() override
+    {
+        Init();
+    }
+
+    void JustRespawned() override
+    {
+        Init();
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!_spellId || !me->IsAlive())
+            return;
+
+        if (_castTimer > diff)
+        {
+            _castTimer -= diff;
+            return;
+        }
+
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        // Not CAST_DIRECTLY, so the 2 s cast is kept; the rest lets a bombed catapult go on throwing.
+        me->CastSpell(me, _spellId, TriggerCastFlags(TRIGGERED_FULL_MASK & ~TRIGGERED_CAST_DIRECTLY));
+        _castTimer = urand(PlagueCatapultMinMs, PlagueCatapultMaxMs);
+    }
+
+private:
+    void Init()
+    {
+        auto itr = PlagueCatapultSpells.find(me->GetSpawnId());
+        _spellId = itr != PlagueCatapultSpells.end() && !me->GetWaypointPath() ? itr->second : 0;
+        _castTimer = urand(0, PlagueCatapultFirstMaxMs);
+    }
+
+    uint32 _spellId = 0;
+    uint32 _castTimer = 0;
+};
+
+// 71526, 71804 - Plague Barrel Launch
+// The barrel lands where its caster's channel is, and the catapults never channel anything, so it
+// would go nowhere: each throw goes to one of the city points in front of the catapult instead.
+class spell_gilneas_plague_barrel_launch : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_plague_barrel_launch);
+
+    // After target selection, before the cast is sent.
+    void AimAtCity()
+    {
+        Creature* catapult = GetCaster()->ToCreature();
+        if (!catapult)
+            return;
+
+        Position const& home = catapult->GetHomePosition();
+        std::vector<Position const*> targets;
+        for (Position const& target : PlagueBarrelTargets)
+        {
+            float dist = home.GetExactDist2d(&target);
+            if (dist < PlagueBarrelMinDist || dist > PlagueBarrelMaxDist)
+                continue;
+
+            float offset = Position::NormalizeOrientation(home.GetAngle(&target) - home.GetOrientation());
+            if (offset > float(M_PI))
+                offset -= 2.0f * float(M_PI);
+
+            if (std::fabs(offset) <= PlagueBarrelHalfArc)
+                targets.push_back(&target);
+        }
+
+        if (targets.empty())
+            return;
+
+        WorldLocation dest(catapult->GetMapId(), *Trinity::Containers::SelectRandomContainerElement(targets));
+        SetExplTargetDest(dest);
+    }
+
+    void Register() override
+    {
+        OnCast += SpellCastFn(spell_gilneas_plague_barrel_launch::AimAtCity);
+    }
+};
+
 void AddSC_gilneas_c4()
 {
     RegisterCreatureAI(npc_gilneas_battle_liam);
@@ -3844,4 +4011,6 @@ void AddSC_gilneas_c4()
     RegisterCreatureAI(npc_gilneas_hunt_high_executor_crenshaw);
     RegisterCreatureAI(npc_gilneas_captured_riding_bat);
     RegisterSpellScript(spell_gilneas_riding_bat_fly_back);
+    RegisterCreatureAI(npc_gilneas_plague_field_catapult);
+    RegisterSpellScript(spell_gilneas_plague_barrel_launch);
 }

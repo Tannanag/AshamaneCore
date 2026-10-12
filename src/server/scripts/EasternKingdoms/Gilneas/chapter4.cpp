@@ -23,6 +23,8 @@
 #include "Containers.h"
 #include "CreatureTextMgr.h"
 #include "DB2Stores.h"
+#include "GameObject.h"
+#include "GameObjectAI.h"
 #include "GridNotifiersImpl.h"
 #include "Log.h"
 #include "Map.h"
@@ -5093,6 +5095,928 @@ private:
     bool _flying = false;
 };
 
+/*######
+## Quest 26706 - Endgame: Lorna Crowley's assault on the Orc Gunship, phase 191
+######*/
+
+// Lorna Crowley, two Gilnean Sharpshooters and a Worgen Warrior wait on the gunship's rafters, with
+// two more sharpshooters on the upper deck. The ship's own clock runs the assault, so every player
+// aboard sees the same one, timed back from the moment the ship sails (D, its departure from the
+// anchor node): "Attack!" at D - 120.4 s, "Secure the rafters!" at D - 59.5 s, the rope order at
+// D - 43.3 s, and 12 s later Lorna rappels to the deck (Jump 1 into a Gilneas Vehicle Rope), followed
+// by her party, while four more worgen join the fight. The two Rope GOs on the rafters can be clicked
+// from then on (Jump 2 for the player). On the deck she runs to the bow and at D - 12 s orders the
+// Admiral and his Navigator to surrender; 10.9 s later she leads her worgen down through the ship,
+// shooting the grunts in her way, to the furnace room. At the ship's node 6 departure she warns that
+// it is about to blow. As the ship next draws up at anchor its passengers are reloaded, which brings
+// back Lorna's party on the rafters and the crew for the next run.
+enum EndgameAssault
+{
+    NPC_LORNA_CROWLEY_GUNSHIP       = 43566,
+    NPC_GUNSHIP_WORGEN_WARRIOR      = 43651,
+    NPC_GUNSHIP_SHARPSHOOTER        = 43703,
+    NPC_GUNSHIP_GRUNT               = 42141,
+    NPC_ADMIRAL_STORMBLOOD          = 43764,
+    NPC_GUNSHIP_NAVIGATOR           = 43767,
+    NPC_GILNEAS_VEHICLE_ROPE        = 43793,
+
+    GO_GUNSHIP_ROPE                 = 204428,
+
+    SPELL_FOR_GILNEAS               = 81790,
+    SPELL_ROPE_JUMP_1               = 81421,
+    SPELL_ROPE_JUMP_2               = 81422,
+    SPELL_ROPE_ANCHOR_2             = 81992,
+    SPELL_SURRENDER                 = 81875,
+    SPELL_SHARPSHOOTER_SHOOT        = 6660,
+    SPELL_SHARPSHOOTER_CLEAVE       = 15496,
+    SPELL_PLAY_GILNEAS_FINALE_C     = 94504,
+    SPELL_PLAY_GILNEAS_FINALE_D     = 94505,
+    SPELL_PLAY_GILNEAS_FINALE_E     = 94506,
+
+    SAY_LORNA_ATTACK                = 0,
+    SAY_LORNA_SECURE_THE_RAFTERS    = 1,
+    SAY_LORNA_ROPES                 = 2,
+    SAY_LORNA_HANDS_UP              = 3,
+    SAY_LORNA_DOWNSTAIRS            = 4,
+    SAY_LORNA_EXPLOSIVES            = 5,
+    SAY_LORNA_ONE_BIG_ORC           = 6,
+    SAY_LORNA_ABOUT_TO_BLOW         = 7,
+    SAY_NAVIGATOR_DABU              = 0,
+
+    // Sent by the rope's ride aura as it lets a creature go on the deck.
+    ACTION_ENDGAME_ROPE_LANDED      = 4370301,
+
+    // The party's spawns on the rafters and the upper deck (map 749).
+    SPAWN_LORNA_GUNSHIP             = 804788,
+    SPAWN_SHARPSHOOTER_RAFTERS_PORT = 804812,
+    SPAWN_SHARPSHOOTER_RAFTERS_STBD = 804791,
+    SPAWN_WORGEN_RAFTERS            = 804795,
+
+    GUNSHIP_EXPLOSION_WARNING_NODE  = 6
+};
+
+enum EndgameAssaultBeat
+{
+    BEAT_RELOAD_PASSENGERS,
+    BEAT_ATTACK,
+    BEAT_SECURE_THE_RAFTERS,
+    BEAT_ROPES,
+    BEAT_RAPPEL,
+    BEAT_AIM,
+    BEAT_HANDS_UP,
+    BEAT_DABU,
+    BEAT_DOWNSTAIRS,
+    BEAT_ABOUT_TO_BLOW
+};
+
+// After the anchor arrival; before the ship's departure (the surrender line is the anchor).
+uint32 const GunshipReloadAfterArrivalMs    = 1000;
+uint32 const GunshipHandsUpBeforeSailMs     = 12000;
+int32 const GunshipAttackFromHandsUpMs      = -108400;
+int32 const GunshipSecureFromHandsUpMs      = -47500;
+int32 const GunshipRopesFromHandsUpMs       = -31300;
+int32 const GunshipRappelFromHandsUpMs      = -19300;
+int32 const GunshipAimFromHandsUpMs         = -12200;
+int32 const GunshipDabuFromHandsUpMs        = 3600;
+int32 const GunshipDownstairsFromHandsUpMs  = 10900;
+
+// Offsets on the ship. Rope vehicles on the deck sit below z 60, the two on the rafters near z 85;
+// the port ropes (Jump/Rope 1) have y < 0, the starboard ones (2) y > 0, and the one amidships is not a rappel rope.
+float const GunshipRopeDeckMaxZ             = 60.0f;
+float const GunshipRopeSideMinY             = 5.0f;
+float const GunshipRopeSearchRange          = 120.0f;
+
+float const GunshipRunSpeed                 = 8.0f;
+float const GunshipWalkSpeed                = 2.5f;
+float const LornaRouteSpeed                 = 6.4f;
+
+Position const LornaRopeSpot            = { 8.03f, 4.48f, 84.83f };
+Position const LornaBowPath[]           = { { 32.64f, 0.0f, 30.89f }, { 44.22f, -0.07f, 30.14f } };
+float const LornaBowFacing              = 0.078f;
+Milliseconds const LornaRunToBowMs(9700);
+Milliseconds const LornaSecondFinaleMs(6000);
+Milliseconds const LornaShotMs(1300);
+Milliseconds const LornaOneBigOrcMs(10500);
+
+struct EndgameRouteLeg
+{
+    std::vector<Position> Points;
+    uint32 PauseMs;     // stops on the last point and shoots the grunts round her; 0 = the furnace room
+};
+
+// From the bow down through the ship to the furnace room.
+std::array<EndgameRouteLeg, 4> const LornaDownstairsRoute = { {
+    { { { 7.67f, 6.56f, 34.74f } }, 2500 },
+    { { { -0.81f, 18.73f, 34.41f }, { -11.79f, 22.81f, 32.01f }, { -30.10f, 20.40f, 20.99f }, { -37.98f, 16.07f, 16.22f },
+        { -43.98f, 11.69f, 13.17f } }, 4000 },
+    { { { -45.60f, 1.86f, 12.27f }, { -31.33f, 0.04f, 10.35f }, { -9.16f, -0.14f, 6.07f }, { 14.90f, 0.24f, 6.14f } }, 5000 },
+    { { { 27.92f, 0.23f, 9.78f }, { 51.53f, 0.04f, 10.64f } }, 0 }
+} };
+Position const LornaFurnaceRoomPath[]   = { { 38.37f, 0.39f, 10.22f }, { 26.43f, 0.49f, 9.74f } };
+float const LornaFurnaceRoomFacing      = float(M_PI);
+float const LornaEscortTrail            = 1.8f;
+Position const LornaEscortFurnacePost   = { 27.59f, 1.87f, 9.74f };
+
+// The worgen who join at the rappel; the first rides the starboard rope down and follows Lorna.
+std::array<Position, 4> const GunshipJoiningWorgen = { {
+    { 4.25f, 4.02f, 84.80f, 0.052f },
+    { -12.87f, -26.70f, 90.03f, 0.052f },
+    { -2.61f, 26.42f, 90.00f, 0.052f },
+    { 29.70f, -32.70f, 89.85f, 2.601f }
+} };
+Position const EscortRopeSpot           = { 7.38f, 5.11f, 84.83f };
+Position const SharpshooterPortRopeSpot = { 7.80f, 4.92f, 84.82f };
+Position const SharpshooterStbdRopeSpot = { 7.49f, -4.56f, 84.75f };
+Position const WorgenRaftersRopeSpot    = { 7.58f, -4.60f, 84.75f };
+// Facing the Admiral and the Navigator at the bow.
+std::vector<Position> const SharpshooterPortBowPath = { { 29.27f, 3.55f, 31.62f }, { 38.46f, 3.70f, 30.14f } };
+float const SharpshooterPortBowFacing   = 6.09f;
+std::vector<Position> const SharpshooterStbdBowPath = { { 36.57f, -3.51f, 30.14f } };
+float const SharpshooterStbdBowFacing   = 0.047f;
+std::vector<Position> const WorgenRaftersDeckPath   = { { 20.45f, -20.71f, 35.59f } };
+uint32 const EscortJumpDelayMs          = 1200;
+uint32 const SharpshooterJumpDelayMs    = 1700;
+uint32 const WorgenRaftersJumpDelayMs   = 2100;
+uint32 const RopeLandingTimeoutMs       = 4000;
+
+// Grunts are fought only on the soldier's own deck: on the ship nothing finds a path between decks.
+float const GunshipSameDeckMaxDz        = 3.0f;
+float const LornaShotMaxDz              = 6.0f;
+float const LornaShotRange              = 30.0f;
+float const SharpshooterScanRange       = 30.0f;
+float const GunshipWorgenScanRange      = 12.0f;
+Milliseconds const AssaultScanMs(1500);
+
+// A spline in the ship's own coordinates, from wherever the mover stands on it.
+static void MoveOnGunship(Creature* mover, std::vector<Position> const& points, float speed, bool walk, float facing = -1.0f)
+{
+    if (!mover->GetTransport() || mover->GetVehicle() || points.empty())
+        return;
+
+    Movement::MoveSplineInit init(mover);
+    init.DisableTransportPathTransformations();
+    // Launch overwrites the first point with the mover's own offset.
+    Position const& here = mover->m_movementInfo.transport.pos;
+    init.Path().emplace_back(here.GetPositionX(), here.GetPositionY(), here.GetPositionZ());
+    for (Position const& point : points)
+        init.Path().emplace_back(point.GetPositionX(), point.GetPositionY(), point.GetPositionZ());
+    init.SetWalk(walk);
+    init.SetVelocity(speed);
+    if (facing >= 0.0f)
+        init.SetFacing(facing);
+    init.Launch();
+}
+
+static Creature* FindGruntOnDeck(Creature* seeker, float range, float maxDz)
+{
+    std::list<Creature*> grunts;
+    seeker->GetCreatureListWithEntryInGrid(grunts, NPC_GUNSHIP_GRUNT, range);
+
+    Creature* nearest = nullptr;
+    float nearestDist = std::numeric_limits<float>::max();
+    for (Creature* grunt : grunts)
+    {
+        if (!grunt->IsAlive() || std::fabs(grunt->GetPositionZ() - seeker->GetPositionZ()) > maxDz || !seeker->IsValidAttackTarget(grunt))
+            continue;
+
+        float const dist = seeker->GetExactDist(grunt);
+        if (dist < nearestDist)
+        {
+            nearestDist = dist;
+            nearest = grunt;
+        }
+    }
+    return nearest;
+}
+
+// A rappel rope: on the deck, a free one on the spell's side at random; on the rafters, the nearest on its side.
+static Creature* SelectGunshipRope(Unit* caster, bool deck, bool starboard)
+{
+    std::list<Creature*> ropes;
+    caster->GetCreatureListWithEntryInGrid(ropes, NPC_GILNEAS_VEHICLE_ROPE, GunshipRopeSearchRange);
+
+    std::vector<Creature*> freeRopes;
+    Creature* nearest = nullptr;
+    float nearestDist = std::numeric_limits<float>::max();
+    for (Creature* rope : ropes)
+    {
+        if (!rope->GetTransport() || !rope->IsAlive())
+            continue;
+
+        if ((rope->GetTransOffsetZ() < GunshipRopeDeckMaxZ) != deck)
+            continue;
+
+        if (starboard ? rope->GetTransOffsetY() < GunshipRopeSideMinY : rope->GetTransOffsetY() > -GunshipRopeSideMinY)
+            continue;
+
+        if (deck)
+        {
+            Vehicle* kit = rope->GetVehicleKit();
+            if (!kit)
+                continue;
+
+            for (auto const& seat : kit->Seats)
+            {
+                if (seat.second.IsEmpty())
+                {
+                    freeRopes.push_back(rope);
+                    break;
+                }
+            }
+        }
+        else
+        {
+            float const dist = caster->GetExactDist2d(rope);
+            if (dist < nearestDist)
+            {
+                nearestDist = dist;
+                nearest = rope;
+            }
+        }
+    }
+
+    if (!deck)
+        return nearest;
+
+    return freeRopes.empty() ? nullptr : Trinity::Containers::SelectRandomContainerElement(freeRopes);
+}
+
+// 43703 Gilnean Sharpshooter and 43651 Worgen Warrior on the gunship: they fight the grunts on their
+// own deck (a sharpshooter from where it stands, a worgen at close quarters), and the director can
+// send them down a rope to a post of their own.
+struct npc_gilneas_endgame_assault_soldier : public ScriptedAI
+{
+    npc_gilneas_endgame_assault_soldier(Creature* creature) : ScriptedAI(creature)
+    {
+        _ranged = creature->GetEntry() == NPC_GUNSHIP_SHARPSHOOTER;
+        if (_ranged)
+            SetCombatMovement(false);
+    }
+
+    void Reset() override
+    {
+        _shootTimer = 0;
+        _cleaveTimer = urand(3000, 6000);
+    }
+
+    void InitializeAI() override
+    {
+        ScriptedAI::InitializeAI();
+        _scheduler.CancelAll();
+        _scheduler.Schedule(AssaultScanMs, [this](TaskContext context)
+        {
+            if (_fighting && !me->IsInCombat() && !me->IsInEvadeMode() && !me->GetVehicle() && me->movespline->Finalized())
+                if (Creature* grunt = FindGruntOnDeck(me, _ranged ? SharpshooterScanRange : GunshipWorgenScanRange, GunshipSameDeckMaxDz))
+                    AttackStart(grunt);
+            context.Repeat();
+        });
+    }
+
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+
+    void AttackStart(Unit* who) override
+    {
+        if (!_fighting || me->GetVehicle())
+            return;
+
+        if (_ranged)
+            AttackStartNoMove(who);
+        else
+            ScriptedAI::AttackStart(who);
+    }
+
+    // Back to its post on the ship, not to where it was loaded.
+    void EnterEvadeMode(EvadeReason why) override
+    {
+        if (!_EnterEvadeMode(why))
+            return;
+
+        me->GetMotionMaster()->Clear();
+        Reset();
+        if (me->GetEntry() == NPC_GUNSHIP_WORGEN_WARRIOR)
+            DoCastSelf(SPELL_NO_NPC_DAMAGE_BELOW, true);
+
+        if (_hasPost && me->GetTransport() && me->m_movementInfo.transport.pos.GetExactDist(&_post) > 0.5f)
+            MoveOnGunship(me, { _post }, GunshipRunSpeed, false);
+    }
+
+    void DoAction(int32 action) override
+    {
+        if (action == ACTION_ENDGAME_ROPE_LANDED && _awaitingLanding)
+            Landed();
+    }
+
+    // Off the rafters: to the rope, then down it after delayMs, then along route to a post. A soldier
+    // that does not fight once there holds it whatever comes at it.
+    void Rappel(Position const& ropeSpot, float speed, uint32 spellId, uint32 delayMs, std::vector<Position> const& route, float facing, bool fightOnLanding)
+    {
+        if (_rappelled || me->GetVehicle())
+            return;
+
+        _rappelled = true;
+        _fighting = false;
+        me->AttackStop();
+        me->CombatStop(true);
+        me->GetMotionMaster()->Clear();
+        MoveOnGunship(me, { ropeSpot }, speed, speed <= GunshipWalkSpeed);
+
+        _route = route;
+        _routeFacing = facing;
+        _fightOnLanding = fightOnLanding;
+
+        _scheduler.Schedule(Milliseconds(delayMs), [this, spellId](TaskContext /*context*/)
+        {
+            _awaitingLanding = true;
+            me->CastSpell(me, spellId, true);
+            _scheduler.Schedule(Milliseconds(RopeLandingTimeoutMs), [this](TaskContext /*context*/)
+            {
+                if (!_awaitingLanding)
+                    return;
+
+                if (me->GetVehicle())
+                    TC_LOG_ERROR("scripts", "npc_gilneas_endgame_assault_soldier: %s is still on its rope after %u ms", me->GetGUID().ToString().c_str(), RopeLandingTimeoutMs);
+                else
+                    Landed();
+            });
+        });
+    }
+
+    // Lorna's escort: kept out of the fight while it follows her.
+    void Escort(std::vector<Position> const& points, float speed)
+    {
+        _fighting = false;
+        me->AttackStop();
+        me->CombatStop(true);
+        me->GetMotionMaster()->Clear();
+        MoveOnGunship(me, points, speed, false);
+    }
+
+    void HoldAndFight(Position const& post)
+    {
+        _post = post;
+        _hasPost = true;
+        _movingToPost = true;
+        _fightOnArrival = true;
+        MoveOnGunship(me, { post }, GunshipRunSpeed, false);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+
+        if (!_hasPost && me->GetTransport())
+        {
+            _post = me->m_movementInfo.transport.pos;
+            _hasPost = true;
+        }
+
+        if (_movingToPost && me->movespline->Finalized())
+        {
+            _movingToPost = false;
+            if (_fightOnArrival)
+                _fighting = true;
+        }
+
+        if (!_fighting || !UpdateVictim())
+            return;
+
+        Unit* victim = me->GetVictim();
+        if (_ranged && !me->IsWithinMeleeRange(victim))
+        {
+            if (_shootTimer <= diff)
+            {
+                DoCastVictim(SPELL_SHARPSHOOTER_SHOOT);
+                _shootTimer = urand(2500, 3000);
+            }
+            else
+                _shootTimer -= diff;
+            return;
+        }
+
+        if (_ranged)
+        {
+            if (_cleaveTimer <= diff)
+            {
+                DoCastVictim(SPELL_SHARPSHOOTER_CLEAVE);
+                _cleaveTimer = urand(4000, 6000);
+            }
+            else
+                _cleaveTimer -= diff;
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    void Landed()
+    {
+        _awaitingLanding = false;
+        if (_route.empty())
+        {
+            _post = me->m_movementInfo.transport.pos;
+            _hasPost = true;
+            _fighting = _fightOnLanding;
+            return;
+        }
+
+        _post = _route.back();
+        _hasPost = true;
+        _movingToPost = true;
+        _fightOnArrival = _fightOnLanding;
+        MoveOnGunship(me, _route, GunshipRunSpeed, false, _routeFacing);
+    }
+
+    TaskScheduler _scheduler;
+    std::vector<Position> _route;
+    Position _post;
+    float _routeFacing = -1.0f;
+    uint32 _shootTimer = 0;
+    uint32 _cleaveTimer = 0;
+    bool _ranged = false;
+    bool _fighting = true;
+    bool _rappelled = false;
+    bool _awaitingLanding = false;
+    bool _fightOnLanding = false;
+    bool _fightOnArrival = false;
+    bool _movingToPost = false;
+    bool _hasPost = false;
+};
+
+// 43566 Lorna Crowley on the gunship. She takes no part in the grunts' fights except by shooting
+// them where she stops on her way down; the director (the gunship's AI) gives her each beat.
+struct npc_gilneas_endgame_lorna : public ScriptedAI
+{
+    npc_gilneas_endgame_lorna(Creature* creature) : ScriptedAI(creature) { }
+
+    void InitializeAI() override
+    {
+        ScriptedAI::InitializeAI();
+        _scheduler.CancelAll();
+    }
+
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+    void AttackStart(Unit* /*who*/) override { }
+
+    void EnterEvadeMode(EvadeReason /*why*/) override
+    {
+        me->AttackStop();
+        me->CombatStop(true);
+    }
+
+    void DoAction(int32 action) override
+    {
+        if (action != ACTION_ENDGAME_ROPE_LANDED || !_onRope)
+            return;
+
+        _onRope = false;
+        _onDeck = true;
+    }
+
+    void Say(uint8 group)
+    {
+        Talk(group);
+    }
+
+    bool HasRappelled() const { return _rappelled; }
+
+    void Ropes()
+    {
+        if (_rappelled)
+            return;
+
+        Talk(SAY_LORNA_ROPES);
+        DoCastSelf(SPELL_PLAY_GILNEAS_FINALE_C, true);
+        me->SetUInt32Value(UNIT_NPC_EMOTESTATE, 0);
+        MoveOnGunship(me, { LornaRopeSpot }, GunshipWalkSpeed, true);
+    }
+
+    void Rappel(ObjectGuid escort)
+    {
+        if (_rappelled || me->GetVehicle())
+            return;
+
+        _rappelled = true;
+        _onRope = true;
+        _escort = escort;
+        me->SetUInt32Value(UNIT_NPC_EMOTESTATE, 0);
+        me->CastSpell(me, SPELL_ROPE_JUMP_1, true);
+
+        _scheduler.Schedule(LornaRunToBowMs, [this](TaskContext context)
+        {
+            if (me->GetVehicle())
+            {
+                context.Repeat(Milliseconds(500));
+                return;
+            }
+
+            _onRope = false;
+            _onDeck = true;
+            MoveOnGunship(me, std::vector<Position>(std::begin(LornaBowPath), std::end(LornaBowPath)), LornaRouteSpeed, false, LornaBowFacing);
+        });
+    }
+
+    void Downstairs()
+    {
+        Talk(SAY_LORNA_DOWNSTAIRS);
+        DoCastSelf(SPELL_PLAY_GILNEAS_FINALE_D, true);
+
+        // Only from the bow: a Lorna loaded on the rafters mid-run stays there.
+        if (!_onDeck || _downstairs)
+            return;
+
+        _downstairs = true;
+        _scheduler.Schedule(LornaSecondFinaleMs, [this](TaskContext /*context*/)
+        {
+            DoCastSelf(SPELL_PLAY_GILNEAS_FINALE_E, true);
+            me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+            StartLeg(0);
+        });
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+
+        if (!_walkingLeg || !me->movespline->Finalized())
+            return;
+
+        _walkingLeg = false;
+        LegDone();
+    }
+
+private:
+    void StartLeg(uint8 leg)
+    {
+        _leg = leg;
+        _walkingLeg = true;
+        EndgameRouteLeg const& route = LornaDownstairsRoute[leg];
+        MoveOnGunship(me, route.Points, LornaRouteSpeed, false);
+
+        // The escort stops short behind her on each leg.
+        if (Creature* escort = GetEscort())
+        {
+            std::vector<Position> points = route.Points;
+            Position const& last = points.back();
+            Position const& prev = points.size() > 1 ? points[points.size() - 2] : me->m_movementInfo.transport.pos;
+            float const dx = last.GetPositionX() - prev.GetPositionX();
+            float const dy = last.GetPositionY() - prev.GetPositionY();
+            float const length = std::sqrt(dx * dx + dy * dy);
+            if (length > LornaEscortTrail)
+                points.back().Relocate(last.GetPositionX() - dx / length * LornaEscortTrail, last.GetPositionY() - dy / length * LornaEscortTrail, last.GetPositionZ());
+
+            if (npc_gilneas_endgame_assault_soldier* ai = CAST_AI(npc_gilneas_endgame_assault_soldier, escort->AI()))
+                ai->Escort(points, LornaRouteSpeed);
+        }
+    }
+
+    void LegDone()
+    {
+        EndgameRouteLeg const& route = LornaDownstairsRoute[_leg];
+        if (!route.PauseMs)
+        {
+            ReachFurnaceRoom();
+            return;
+        }
+
+        Shoot();
+        uint32 const shots = route.PauseMs / uint32(LornaShotMs.count());
+        for (uint32 shot = 1; shot < shots; ++shot)
+            _scheduler.Schedule(LornaShotMs * shot, [this](TaskContext /*context*/) { Shoot(); });
+
+        uint8 const next = _leg + 1;
+        _scheduler.Schedule(Milliseconds(route.PauseMs), [this, next](TaskContext /*context*/) { StartLeg(next); });
+    }
+
+    void Shoot()
+    {
+        if (Creature* grunt = FindGruntOnDeck(me, LornaShotRange, LornaShotMaxDz))
+        {
+            me->SetFacingToObject(grunt);
+            DoCast(grunt, SPELL_LORNA_SHOOT);
+        }
+    }
+
+    // The explosives are planted here; Korm Bonegrind comes for her (Endgame §5.4).
+    void ReachFurnaceRoom()
+    {
+        Talk(SAY_LORNA_EXPLOSIVES);
+        MoveOnGunship(me, std::vector<Position>(std::begin(LornaFurnaceRoomPath), std::end(LornaFurnaceRoomPath)), GunshipWalkSpeed, true, LornaFurnaceRoomFacing);
+
+        if (Creature* escort = GetEscort())
+            if (npc_gilneas_endgame_assault_soldier* ai = CAST_AI(npc_gilneas_endgame_assault_soldier, escort->AI()))
+                ai->HoldAndFight(LornaEscortFurnacePost);
+
+        _scheduler.Schedule(LornaOneBigOrcMs, [this](TaskContext /*context*/) { Talk(SAY_LORNA_ONE_BIG_ORC); });
+    }
+
+    Creature* GetEscort() const
+    {
+        if (_escort.IsEmpty())
+            return nullptr;
+
+        Creature* escort = ObjectAccessor::GetCreature(*me, _escort);
+        return escort && escort->IsAlive() && escort->IsAIEnabled ? escort : nullptr;
+    }
+
+    TaskScheduler _scheduler;
+    ObjectGuid _escort;
+    uint8 _leg = 0;
+    bool _rappelled = false;
+    bool _onRope = false;
+    bool _onDeck = false;
+    bool _downstairs = false;
+    bool _walkingLeg = false;
+};
+
+// 203428 Orc Gunship: the director. Each beat fires once per loop as the ship's timer passes it, on
+// whichever of Lorna's party is loaded (passengers exist only while a player is near the ship).
+struct go_gilneas_endgame_gunship : public GameObjectAI
+{
+    go_gilneas_endgame_gunship(GameObject* go) : GameObjectAI(go) { }
+
+    void InitializeAI() override
+    {
+        _beats.clear();
+        _period = 0;
+
+        Transport* ship = go->ToTransport();
+        if (!ship || !ship->GetTransportPeriod())
+            return;
+
+        KeyFrame const* anchor = nullptr;
+        KeyFrame const* warning = nullptr;
+        for (KeyFrame const& frame : ship->GetKeyFrames())
+        {
+            if (frame.Node->NodeIndex == EndgameGunshipAnchorNode)
+                anchor = &frame;
+            else if (frame.Node->NodeIndex == GUNSHIP_EXPLOSION_WARNING_NODE)
+                warning = &frame;
+        }
+
+        if (!anchor || !warning || anchor->DepartureTime < anchor->ArriveTime + GunshipHandsUpBeforeSailMs - GunshipAttackFromHandsUpMs)
+        {
+            TC_LOG_ERROR("scripts", "go_gilneas_endgame_gunship: the path of %u has no usable anchor (node %u) or node %u", go->GetEntry(), EndgameGunshipAnchorNode, GUNSHIP_EXPLOSION_WARNING_NODE);
+            return;
+        }
+
+        _period = ship->GetTransportPeriod();
+        uint32 const handsUp = anchor->DepartureTime - GunshipHandsUpBeforeSailMs;
+        _beats =
+        {
+            { anchor->ArriveTime + GunshipReloadAfterArrivalMs, BEAT_RELOAD_PASSENGERS },
+            { handsUp + GunshipAttackFromHandsUpMs, BEAT_ATTACK },
+            { handsUp + GunshipSecureFromHandsUpMs, BEAT_SECURE_THE_RAFTERS },
+            { handsUp + GunshipRopesFromHandsUpMs, BEAT_ROPES },
+            { handsUp + GunshipRappelFromHandsUpMs, BEAT_RAPPEL },
+            { handsUp + GunshipAimFromHandsUpMs, BEAT_AIM },
+            { handsUp, BEAT_HANDS_UP },
+            { handsUp + GunshipDabuFromHandsUpMs, BEAT_DABU },
+            { handsUp + GunshipDownstairsFromHandsUpMs, BEAT_DOWNSTAIRS },
+            { warning->DepartureTime, BEAT_ABOUT_TO_BLOW }
+        };
+        _last = ship->GetTimer() % _period;
+    }
+
+    void UpdateAI(uint32 /*diff*/) override
+    {
+        if (!_period)
+            return;
+
+        Transport* ship = go->ToTransport();
+        uint32 const now = ship->GetTimer() % _period;
+        if (now == _last)
+            return;
+
+        for (std::pair<uint32, EndgameAssaultBeat> const& beat : _beats)
+        {
+            bool const passed = _last < now ? (beat.first > _last && beat.first <= now) : (beat.first > _last || beat.first <= now);
+            if (passed)
+                Fire(ship, beat.second);
+        }
+        _last = now;
+    }
+
+private:
+    void Fire(Transport* ship, EndgameAssaultBeat beat)
+    {
+        if (beat == BEAT_RELOAD_PASSENGERS)
+        {
+            // Unloaded now, loaded again by the ship itself while it waits here with a player near.
+            if (!ship->GetStaticPassengers().empty())
+                ship->UnloadStaticPassengers();
+            return;
+        }
+
+        Creature* lorna = nullptr;
+        Creature* admiral = nullptr;
+        Creature* navigator = nullptr;
+        std::vector<Creature*> soldiers;
+        std::vector<GameObject*> ropes;
+        for (WorldObject* passenger : ship->GetStaticPassengers())
+        {
+            if (GameObject* rope = passenger->ToGameObject())
+            {
+                if (rope->GetEntry() == GO_GUNSHIP_ROPE)
+                    ropes.push_back(rope);
+                continue;
+            }
+
+            Creature* creature = passenger->ToCreature();
+            if (!creature || !creature->IsAlive() || !creature->IsAIEnabled)
+                continue;
+
+            switch (creature->GetEntry())
+            {
+                case NPC_LORNA_CROWLEY_GUNSHIP: lorna = creature; break;
+                case NPC_ADMIRAL_STORMBLOOD: admiral = creature; break;
+                case NPC_GUNSHIP_NAVIGATOR: navigator = creature; break;
+                case NPC_GUNSHIP_SHARPSHOOTER:
+                case NPC_GUNSHIP_WORGEN_WARRIOR: soldiers.push_back(creature); break;
+                default: break;
+            }
+        }
+
+        npc_gilneas_endgame_lorna* lornaAI = lorna ? CAST_AI(npc_gilneas_endgame_lorna, lorna->AI()) : nullptr;
+        if (lorna && !lornaAI)
+            TC_LOG_ERROR("scripts", "go_gilneas_endgame_gunship: %s does not run npc_gilneas_endgame_lorna", lorna->GetGUID().ToString().c_str());
+
+        switch (beat)
+        {
+            case BEAT_ATTACK:
+                if (lornaAI)
+                    lornaAI->Say(SAY_LORNA_ATTACK);
+                break;
+            case BEAT_SECURE_THE_RAFTERS:
+                if (lornaAI)
+                    lornaAI->Say(SAY_LORNA_SECURE_THE_RAFTERS);
+                break;
+            case BEAT_ROPES:
+                if (lornaAI)
+                    lornaAI->Ropes();
+                break;
+            case BEAT_RAPPEL:
+            {
+                // Without Lorna the passengers are not loaded, and a summon now would stop them loading.
+                if (!lornaAI || lornaAI->HasRappelled())
+                    break;
+
+                for (GameObject* rope : ropes)
+                    rope->RemoveFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE);
+
+                ObjectGuid escortGuid;
+                for (Position const& spot : GunshipJoiningWorgen)
+                {
+                    TempSummon* worgen = ship->SummonPassenger(NPC_GUNSHIP_WORGEN_WARRIOR, spot, TEMPSUMMON_MANUAL_DESPAWN);
+                    if (!worgen)
+                        continue;
+
+                    worgen->CastSpell(worgen, SPELL_NO_NPC_DAMAGE_BELOW, true);
+                    if (!escortGuid.IsEmpty())
+                        continue;
+
+                    escortGuid = worgen->GetGUID();
+                    if (npc_gilneas_endgame_assault_soldier* ai = CAST_AI(npc_gilneas_endgame_assault_soldier, worgen->AI()))
+                        ai->Rappel(EscortRopeSpot, GunshipRunSpeed, SPELL_ROPE_JUMP_2, EscortJumpDelayMs, {}, -1.0f, false);
+                }
+
+                lornaAI->Rappel(escortGuid);
+
+                for (Creature* soldier : soldiers)
+                {
+                    npc_gilneas_endgame_assault_soldier* ai = CAST_AI(npc_gilneas_endgame_assault_soldier, soldier->AI());
+                    if (!ai)
+                        continue;
+
+                    switch (soldier->GetSpawnId())
+                    {
+                        case SPAWN_SHARPSHOOTER_RAFTERS_PORT:
+                            ai->Rappel(SharpshooterPortRopeSpot, GunshipRunSpeed, SPELL_ROPE_JUMP_1, SharpshooterJumpDelayMs, SharpshooterPortBowPath, SharpshooterPortBowFacing, false);
+                            break;
+                        case SPAWN_SHARPSHOOTER_RAFTERS_STBD:
+                            ai->Rappel(SharpshooterStbdRopeSpot, GunshipRunSpeed, SPELL_ROPE_JUMP_1, SharpshooterJumpDelayMs, SharpshooterStbdBowPath, SharpshooterStbdBowFacing, false);
+                            break;
+                        case SPAWN_WORGEN_RAFTERS:
+                            ai->Rappel(WorgenRaftersRopeSpot, GunshipWalkSpeed, SPELL_ROPE_JUMP_1, WorgenRaftersJumpDelayMs, WorgenRaftersDeckPath, -1.0f, true);
+                            break;
+                        default:
+                            break;
+                    }
+                }
+                break;
+            }
+            case BEAT_AIM:
+                for (Creature* soldier : soldiers)
+                    if (soldier->GetSpawnId() == SPAWN_SHARPSHOOTER_RAFTERS_PORT || soldier->GetSpawnId() == SPAWN_SHARPSHOOTER_RAFTERS_STBD)
+                        soldier->HandleEmoteCommand(EMOTE_ONESHOT_READY_RIFLE);
+                break;
+            case BEAT_HANDS_UP:
+                if (lornaAI)
+                    lornaAI->Say(SAY_LORNA_HANDS_UP);
+                if (admiral)
+                    admiral->CastSpell(admiral, SPELL_SURRENDER, true);
+                if (navigator)
+                    navigator->CastSpell(navigator, SPELL_SURRENDER, true);
+                break;
+            case BEAT_DABU:
+                if (navigator)
+                    sCreatureTextMgr->SendChat(navigator, SAY_NAVIGATOR_DABU);
+                break;
+            case BEAT_DOWNSTAIRS:
+                if (lornaAI)
+                    lornaAI->Downstairs();
+                break;
+            case BEAT_ABOUT_TO_BLOW:
+                if (lornaAI)
+                    lornaAI->Say(SAY_LORNA_ABOUT_TO_BLOW);
+                break;
+            default:
+                break;
+        }
+    }
+
+    std::vector<std::pair<uint32, EndgameAssaultBeat>> _beats;
+    uint32 _period = 0;
+    uint32 _last = 0;
+};
+
+// 204428 Rope on the rafters: while it can be clicked, the player rappels down a starboard rope.
+struct go_gilneas_endgame_rope : public GameObjectAI
+{
+    go_gilneas_endgame_rope(GameObject* go) : GameObjectAI(go) { }
+
+    bool GossipHello(Player* player, bool reportUse) override
+    {
+        if (reportUse)
+            return false;
+
+        if (go->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE) || !player->IsAlive() || player->GetVehicle())
+            return true;
+
+        go->UseDoorOrButton();
+        player->CastSpell(player, SPELL_ROPE_JUMP_2, true);
+        return true;
+    }
+};
+
+// 81421 Jump 1 / 81422 Jump 2: down a port / starboard rope to the deck. A creature set down by the
+// rope would fall from the vehicle's position to the sea below the ship (the exit looks for ground
+// under it), so its fall is stopped where the rope stands on the deck.
+class spell_gilneas_endgame_rope_jump : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_endgame_rope_jump);
+
+    void SelectRope(WorldObject*& target)
+    {
+        if (Creature* rope = SelectGunshipRope(GetCaster(), true, GetSpellInfo()->Id == SPELL_ROPE_JUMP_2))
+            target = rope;
+    }
+
+    void Register() override
+    {
+        OnObjectTargetSelect += SpellObjectTargetSelectFn(spell_gilneas_endgame_rope_jump::SelectRope, EFFECT_0, TARGET_UNIT_NEARBY_ENTRY);
+    }
+};
+
+class spell_gilneas_endgame_rope_jump_aura : public AuraScript
+{
+    PrepareAuraScript(spell_gilneas_endgame_rope_jump_aura);
+
+    void AfterRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        Unit* caster = GetCaster();
+        if (!caster || caster->GetTypeId() != TYPEID_UNIT || caster->GetVehicle() || !caster->GetTransport())
+            return;
+
+        Movement::MoveSplineInit stop(caster);
+        stop.Stop();
+
+        if (caster->IsAIEnabled)
+            caster->ToCreature()->AI()->DoAction(ACTION_ENDGAME_ROPE_LANDED);
+    }
+
+    void Register() override
+    {
+        AfterEffectRemove += AuraEffectRemoveFn(spell_gilneas_endgame_rope_jump_aura::AfterRemove, EFFECT_0, SPELL_AURA_CONTROL_VEHICLE, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+// 81974 Rope 1 / 81992 Rope 2: the line from the rafters, on the rope there on the same side.
+class spell_gilneas_endgame_rope_anchor : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_endgame_rope_anchor);
+
+    void SelectAnchor(WorldObject*& target)
+    {
+        if (Creature* rope = SelectGunshipRope(GetCaster(), false, GetSpellInfo()->Id == SPELL_ROPE_ANCHOR_2))
+            target = rope;
+    }
+
+    void Register() override
+    {
+        OnObjectTargetSelect += SpellObjectTargetSelectFn(spell_gilneas_endgame_rope_anchor::SelectAnchor, EFFECT_1, TARGET_UNIT_NEARBY_ENTRY);
+    }
+};
+
 void AddSC_gilneas_c4()
 {
     RegisterCreatureAI(npc_gilneas_battle_liam);
@@ -5136,4 +6060,10 @@ void AddSC_gilneas_c4()
     RegisterCreatureAI(npc_gilneas_endgame_tobias);
     RegisterCreatureAI(npc_gilneas_endgame_parked_hippogryph);
     RegisterCreatureAI(npc_gilneas_endgame_hippogryph);
+    RegisterCreatureAI(npc_gilneas_endgame_assault_soldier);
+    RegisterCreatureAI(npc_gilneas_endgame_lorna);
+    RegisterGameObjectAI(go_gilneas_endgame_gunship);
+    RegisterGameObjectAI(go_gilneas_endgame_rope);
+    RegisterSpellAndAuraScriptPair(spell_gilneas_endgame_rope_jump, spell_gilneas_endgame_rope_jump_aura);
+    RegisterSpellScript(spell_gilneas_endgame_rope_anchor);
 }

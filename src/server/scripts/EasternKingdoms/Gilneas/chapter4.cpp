@@ -436,6 +436,7 @@ private:
 enum BattleMilitia
 {
     ZONE_GILNEAS                        = 4714,
+    ZONE_GILNEAS_CITY                   = 4755, // its subareas' zone, as it has no subzone flag
     SUMMON_PROPERTIES_GUARDIAN          = 61,
 
     SPELL_MILITIA_SHOOT                 = 6660,
@@ -784,7 +785,7 @@ public:
 
     void OnUpdate(Player* player, uint32 /*diff*/) override
     {
-        if (player->GetZoneId() != ZONE_GILNEAS)
+        if (player->GetZoneId() != ZONE_GILNEAS && player->GetZoneId() != ZONE_GILNEAS_CITY)
             return;
 
         std::vector<TempSummon*> militia;

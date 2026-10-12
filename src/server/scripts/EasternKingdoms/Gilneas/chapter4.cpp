@@ -18,7 +18,10 @@
 #include "gilneas.h"
 #include "ScriptMgr.h"
 #include "CellImpl.h"
+#include "ChatPackets.h"
+#include "ConditionMgr.h"
 #include "Containers.h"
+#include "CreatureTextMgr.h"
 #include "DB2Stores.h"
 #include "GridNotifiersImpl.h"
 #include "Log.h"
@@ -35,7 +38,10 @@
 #include "SpellAuraEffects.h"
 #include "SpellScript.h"
 #include "TemporarySummon.h"
+#include "Transport.h"
 #include "Vehicle.h"
+#include "World.h"
+#include "WorldSession.h"
 #include <cmath>
 #include <limits>
 #include <unordered_map>
@@ -4805,6 +4811,288 @@ class spell_gilneas_place_blessed_offerings : public SpellScript
     }
 };
 
+/*######
+## Quest 26706 - Endgame: Tobias Mistmantle's signal and the hippogryphs to the Orc Gunship, phase 191
+######*/
+
+// The Orc Gunship 203428 sails one loop for everyone in phase 191. Boarding opens as it draws up at
+// anchor (node 2 of its path, 5 s into the loop) and shuts a minute before it sails, so the last
+// hippogryph out lands on the rafters with the ship still at anchor. While boarding is open, players
+// on Endgame can click the Hippogryphs 43747 by Tobias: the clicker casts Summon Hippogryph 81877,
+// whose summon 43751 seats them; 2.4 s later it flies them to the rafters at 24 yd/s (~52 s) and sets
+// them down there. While it is shut the hippogryphs offer no click. Every 20.6 s Tobias tells the
+// players on Endgame near him to wait or to go.
+enum Endgame
+{
+    QUEST_ENDGAME                       = 26706,
+    PHASE_ENDGAME                       = 191,
+
+    NPC_HIPPOGRYPH_ENDGAME_PARKED       = 43747,
+    NPC_TOBIAS_ENDGAME                  = 43749,
+
+    SPELL_HIPPOGRYPH_EJECT_ALL          = 51254,
+
+    ACTION_TOBIAS_REFUSED_CLICK         = 1,
+
+    // One line per group, so everyone near him hears the same one. 0-5 while boarding is shut,
+    // 6-7 while it is open; 0 is also the answer to a click while it is shut.
+    SAY_TOBIAS_HOLD_YOUR_HORSES         = 0,
+    SAY_TOBIAS_LAST_SHUT                = 5,
+    SAY_TOBIAS_FIRST_OPEN               = 6,
+    SAY_TOBIAS_LAST_OPEN                = 7
+};
+
+// `transports`.guid of 203428, and the node it waits at.
+ObjectGuid::LowType const EndgameGunshipTransportGuid = 28;
+uint32 const EndgameGunshipAnchorNode = 2;
+uint32 const EndgameBoardingShutsBeforeSailMs = 60000;
+
+Milliseconds const TobiasBarkMs(20600);
+Milliseconds const TobiasBoardingWatchMs(500);
+float const TobiasHippogryphReach = 30.0f;
+
+// Where the rider sits on the hippogryph's back; the seat table alone puts them inside it.
+Position const EndgameHippogryphSeat = { -0.0483666f, -0.0024074f, 1.8812871f };
+Milliseconds const EndgameHippogryphDepartMs(2400);
+float const EndgameHippogryphSpeed = 24.0f;
+
+// From Keel Harbor over the Headlands to the gunship's rafters at anchor.
+std::array<Position, 5> const EndgameHippogryphPath = { {
+    { -1303.3200f, 2140.3400f,  14.03350f },
+    { -1267.0700f, 2178.1300f,  31.50580f },
+    { -1227.1000f, 2252.0500f,  47.81080f },
+    { -1150.9700f, 2561.8800f, 112.31200f },
+    { -1465.1805f, 3256.9202f, 189.79457f }
+} };
+
+// Read off the ship's own clock, so it holds whatever the path's timings are.
+static bool IsEndgameBoardingOpen(WorldObject const* seeker)
+{
+    Transport* ship = seeker->GetMap()->GetTransport(ObjectGuid::Create<HighGuid::Transport>(EndgameGunshipTransportGuid));
+    if (!ship || !ship->GetTransportPeriod())
+        return false;
+
+    uint32 const timer = ship->GetTimer() % ship->GetTransportPeriod();
+    for (KeyFrame const& frame : ship->GetKeyFrames())
+        if (frame.Node->NodeIndex == EndgameGunshipAnchorNode)
+            return timer >= frame.ArriveTime && timer + EndgameBoardingShutsBeforeSailMs < frame.DepartureTime;
+
+    return false;
+}
+
+static bool IsOnEndgame(Player const* player)
+{
+    return player->GetPhaseShift().HasPhase(PHASE_ENDGAME) && player->GetQuestStatus(QUEST_ENDGAME) == QUEST_STATUS_INCOMPLETE;
+}
+
+// A say heard by this player alone: Tobias stands in the Keel Harbor phase too, where nobody is on Endgame.
+static void SayToPlayer(Creature* speaker, uint8 group, Player* player)
+{
+    LocaleConstant const locale = player->GetSession()->GetSessionDbLocaleIndex();
+    std::string const text = sCreatureTextMgr->GetLocalizedChatString(speaker->GetEntry(), speaker->getGender(), group, 0, locale);
+    if (text.empty())
+        return;
+
+    WorldPackets::Chat::Chat packet;
+    packet.Initialize(CHAT_MSG_MONSTER_SAY, LANG_UNIVERSAL, speaker, player, text, 0, "", locale);
+    player->SendDirectMessage(packet.Write());
+}
+
+// The spell-click condition on the Hippogryphs 43747 (with 26706 taken).
+class condition_gilneas_endgame_boarding_open : public ConditionScript
+{
+public:
+    condition_gilneas_endgame_boarding_open() : ConditionScript("condition_gilneas_endgame_boarding_open") { }
+
+    bool OnConditionCheck(Condition const* /*condition*/, ConditionSourceInfo& sourceInfo) override
+    {
+        WorldObject const* clicker = sourceInfo.mConditionTargets[0];
+        return clicker && clicker->IsInWorld() && IsEndgameBoardingOpen(clicker);
+    }
+};
+
+// The click flag each player sees is filtered through the condition when it is sent, so as boarding
+// opens or shuts the hippogryphs send it again.
+struct npc_gilneas_endgame_tobias : public ScriptedAI
+{
+    npc_gilneas_endgame_tobias(Creature* creature) : ScriptedAI(creature) { }
+
+    void InitializeAI() override
+    {
+        ScriptedAI::InitializeAI();
+
+        _scheduler.CancelAll();
+        _open = IsEndgameBoardingOpen(me);
+
+        _scheduler.Schedule(TobiasBoardingWatchMs, [this](TaskContext context)
+        {
+            bool const open = IsEndgameBoardingOpen(me);
+            if (open != _open)
+            {
+                _open = open;
+                std::list<Creature*> hippogryphs;
+                me->GetCreatureListWithEntryInGrid(hippogryphs, NPC_HIPPOGRYPH_ENDGAME_PARKED, TobiasHippogryphReach);
+                for (Creature* hippogryph : hippogryphs)
+                    hippogryph->ForceValuesUpdateAtIndex(UNIT_NPC_FLAGS);
+            }
+            context.Repeat();
+        });
+
+        _scheduler.Schedule(TobiasBarkMs, [this](TaskContext context)
+        {
+            Bark();
+            context.Repeat();
+        });
+    }
+
+    void DoAction(int32 action) override
+    {
+        if (action == ACTION_TOBIAS_REFUSED_CLICK && !_refused.IsEmpty())
+            if (Player* player = ObjectAccessor::GetPlayer(*me, _refused))
+                SayToPlayer(me, SAY_TOBIAS_HOLD_YOUR_HORSES, player);
+    }
+
+    void SetGUID(ObjectGuid guid, int32 /*id*/) override
+    {
+        _refused = guid;
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+
+        if (!UpdateVictim())
+            return;
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    void Bark()
+    {
+        std::list<Player*> players;
+        me->GetPlayerListInGrid(players, sWorld->getFloatConfig(CONFIG_LISTEN_RANGE_SAY));
+        players.remove_if([](Player const* player) { return !IsOnEndgame(player); });
+        if (players.empty())
+            return;
+
+        uint8 const group = _open ? urand(SAY_TOBIAS_FIRST_OPEN, SAY_TOBIAS_LAST_OPEN) : urand(SAY_TOBIAS_HOLD_YOUR_HORSES, SAY_TOBIAS_LAST_SHUT);
+        for (Player* player : players)
+            SayToPlayer(me, group, player);
+    }
+
+    TaskScheduler _scheduler;
+    ObjectGuid _refused;
+    bool _open = false;
+};
+
+// A click that arrives after boarding has shut (the flag was already on the player's screen) gets
+// Tobias's answer instead of a hippogryph.
+struct npc_gilneas_endgame_parked_hippogryph : public NullCreatureAI
+{
+    npc_gilneas_endgame_parked_hippogryph(Creature* creature) : NullCreatureAI(creature) { }
+
+    void OnSpellClick(Unit* clicker, bool& result) override
+    {
+        Player* player = clicker->ToPlayer();
+        if (result || !player || !IsOnEndgame(player) || IsEndgameBoardingOpen(me))
+            return;
+
+        if (Creature* tobias = me->FindNearestCreature(NPC_TOBIAS_ENDGAME, TobiasHippogryphReach))
+        {
+            if (!tobias->IsAIEnabled)
+                return;
+
+            tobias->AI()->SetGUID(player->GetGUID());
+            tobias->AI()->DoAction(ACTION_TOBIAS_REFUSED_CLICK);
+        }
+    }
+};
+
+// NullCreatureAI keeps this AI while the rider charms the hippogryph. It is the rider's minion, so the
+// core unsummons it as soon as they are set down.
+struct npc_gilneas_endgame_hippogryph : public NullCreatureAI
+{
+    npc_gilneas_endgame_hippogryph(Creature* creature) : NullCreatureAI(creature)
+    {
+        SetFlying();
+    }
+
+    void PassengerBoarded(Unit* passenger, int8 /*seatId*/, bool apply) override
+    {
+        if (passenger->GetTypeId() != TYPEID_PLAYER)
+            return;
+
+        if (!apply)
+        {
+            _scheduler.CancelAll();
+            _flying = false;
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        if (!_riderGuid.IsEmpty())
+            return;
+
+        _riderGuid = passenger->GetGUID();
+        SetFlying();
+
+        // Replaces the join event's spline to the seat table's offset.
+        passenger->m_movementInfo.transport.pos.Relocate(EndgameHippogryphSeat.GetPositionX(), EndgameHippogryphSeat.GetPositionY(),
+            EndgameHippogryphSeat.GetPositionZ(), 0.0f);
+
+        Movement::MoveSplineInit seat(passenger);
+        seat.DisableTransportPathTransformations();
+        seat.MoveTo(EndgameHippogryphSeat.GetPositionX(), EndgameHippogryphSeat.GetPositionY(), EndgameHippogryphSeat.GetPositionZ(), false, true);
+        seat.SetFacing(0.0f);
+        seat.SetTransportEnter();
+        seat.Launch();
+
+        // Held until it sets off, or the rider could walk it about.
+        me->SetControlled(true, UNIT_STATE_ROOT);
+        _scheduler.Schedule(EndgameHippogryphDepartMs, [this](TaskContext /*context*/)
+        {
+            me->SetControlled(false, UNIT_STATE_ROOT);
+
+            // One spline, sent uncompressed: the route spans ~1,250 yd.
+            Movement::MoveSplineInit init(me);
+            // Launch overwrites the first point with the hippogryph's own position.
+            init.Path().emplace_back(me->GetPositionX(), me->GetPositionY(), me->GetPositionZ());
+            for (Position const& node : EndgameHippogryphPath)
+                init.Path().emplace_back(node.GetPositionX(), node.GetPositionY(), node.GetPositionZ());
+            init.SetFly();
+            init.SetSmooth();
+            init.SetUncompressed();
+            init.SetVelocity(EndgameHippogryphSpeed);
+            init.Launch();
+            _flying = true;
+        });
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+
+        if (!_flying || !me->movespline->Finalized())
+            return;
+
+        // On the rafters: PassengerBoarded takes it from here as the rider gets off.
+        _flying = false;
+        DoCastSelf(SPELL_HIPPOGRYPH_EJECT_ALL, true);
+    }
+
+private:
+    void SetFlying()
+    {
+        me->SetDisableGravity(true);
+        me->SetByteValue(UNIT_FIELD_BYTES_1, UNIT_BYTES_1_OFFSET_ANIM_TIER, UNIT_BYTE1_FLAG_ALWAYS_STAND | UNIT_BYTE1_FLAG_HOVER);
+    }
+
+    TaskScheduler _scheduler;
+    ObjectGuid _riderGuid;
+    bool _flying = false;
+};
+
 void AddSC_gilneas_c4()
 {
     RegisterCreatureAI(npc_gilneas_battle_liam);
@@ -4844,4 +5132,8 @@ void AddSC_gilneas_c4()
     RegisterSpellScript(spell_gilneas_swing_torch);
     RegisterCreatureAI(npc_gilneas_funeral_mourner);
     RegisterSpellScript(spell_gilneas_place_blessed_offerings);
+    new condition_gilneas_endgame_boarding_open();
+    RegisterCreatureAI(npc_gilneas_endgame_tobias);
+    RegisterCreatureAI(npc_gilneas_endgame_parked_hippogryph);
+    RegisterCreatureAI(npc_gilneas_endgame_hippogryph);
 }

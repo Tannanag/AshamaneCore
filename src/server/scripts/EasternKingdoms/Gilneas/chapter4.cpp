@@ -33,6 +33,7 @@
 #include "MoveSplineInit.h"
 #include "ObjectAccessor.h"
 #include "PassiveAI.h"
+#include "PhasingHandler.h"
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "QuestDef.h"
@@ -5119,8 +5120,13 @@ enum EndgameAssault
     NPC_ADMIRAL_STORMBLOOD          = 43764,
     NPC_GUNSHIP_NAVIGATOR           = 43767,
     NPC_GILNEAS_VEHICLE_ROPE        = 43793,
+    NPC_KORM_BONEGRIND              = 43567,
 
     GO_GUNSHIP_ROPE                 = 204428,
+    GO_INCENDIARY_EXPLOSIVES        = 204458,
+
+    // The explosives ride the ship in this phase, which no player has, until Lorna plants them.
+    PHASE_EXPLOSIVES_STORED         = 166,
 
     SPELL_FOR_GILNEAS               = 81790,
     SPELL_ROPE_JUMP_1               = 81421,
@@ -5217,6 +5223,18 @@ float const LornaFurnaceRoomFacing      = float(M_PI);
 float const LornaEscortTrail            = 1.8f;
 Position const LornaEscortFurnacePost   = { 27.59f, 1.87f, 9.74f };
 
+// Korm Bonegrind comes in from the stern of the furnace deck as the explosives are planted, walks
+// up the deck untouchable (21.8 s) and turns on Lorna where the deck rises to the furnace room.
+Position const KormSpawn                = { -34.26f, -12.94f, 11.59f, 1.187f };
+std::vector<Position> const KormWalkPath = {
+    { -31.72f, -8.55f, 10.64f }, { -29.28f, -4.37f, 10.03f }, { -25.52f, -0.83f, 9.41f }, { -11.50f, 0.17f, 6.01f },
+    { -6.03f, 0.14f, 5.94f }, { 13.33f, 0.14f, 6.16f }
+};
+uint32 const KormCorpseMs               = 30000;
+float const KormDeckMaxDz               = 6.0f;
+float const KormFoeRange                = 40.0f;
+Milliseconds const KormRetargetMs(1000);
+
 // The worgen who join at the rappel; the first rides the starboard rope down and follows Lorna.
 std::array<Position, 4> const GunshipJoiningWorgen = { {
     { 4.25f, 4.02f, 84.80f, 0.052f },
@@ -5267,10 +5285,12 @@ static void MoveOnGunship(Creature* mover, std::vector<Position> const& points, 
     init.Launch();
 }
 
-static Creature* FindGruntOnDeck(Creature* seeker, float range, float maxDz)
+// The nearest grunt, or Korm Bonegrind once he fights, on the seeker's deck.
+static Creature* FindHordeOnDeck(Creature* seeker, float range, float maxDz)
 {
     std::list<Creature*> grunts;
     seeker->GetCreatureListWithEntryInGrid(grunts, NPC_GUNSHIP_GRUNT, range);
+    seeker->GetCreatureListWithEntryInGridAppend(grunts, NPC_KORM_BONEGRIND, range);
 
     Creature* nearest = nullptr;
     float nearestDist = std::numeric_limits<float>::max();
@@ -5366,7 +5386,7 @@ struct npc_gilneas_endgame_assault_soldier : public ScriptedAI
         _scheduler.Schedule(AssaultScanMs, [this](TaskContext context)
         {
             if (_fighting && !me->IsInCombat() && !me->IsInEvadeMode() && !me->GetVehicle() && me->movespline->Finalized())
-                if (Creature* grunt = FindGruntOnDeck(me, _ranged ? SharpshooterScanRange : GunshipWorgenScanRange, GunshipSameDeckMaxDz))
+                if (Creature* grunt = FindHordeOnDeck(me, _ranged ? SharpshooterScanRange : GunshipWorgenScanRange, GunshipSameDeckMaxDz))
                     AttackStart(grunt);
             context.Repeat();
         });
@@ -5451,8 +5471,10 @@ struct npc_gilneas_endgame_assault_soldier : public ScriptedAI
         MoveOnGunship(me, points, speed, false);
     }
 
+    // Home moves to the post too: a fight 60 yd from home (the rafters) is dropped at once.
     void HoldAndFight(Position const& post)
     {
+        me->SetTransportHomePosition(post);
         _post = post;
         _hasPost = true;
         _movingToPost = true;
@@ -5633,9 +5655,31 @@ struct npc_gilneas_endgame_lorna : public ScriptedAI
         });
     }
 
+    // Korm Bonegrind turns on her in the furnace room: she fights him where she stands, in melee once
+    // he is on her and shooting him until then, whoever he is fighting.
+    void FightKorm(Creature* korm)
+    {
+        _korm = korm->GetGUID();
+        _kormShotTimer = 0;
+        if (!me->HasAura(SPELL_NO_NPC_DAMAGE_BELOW))
+            DoCastSelf(SPELL_NO_NPC_DAMAGE_BELOW, true);
+    }
+
+    void KormDown()
+    {
+        if (_korm.IsEmpty())
+            return;
+
+        _korm.Clear();
+        me->AttackStop();
+    }
+
     void UpdateAI(uint32 diff) override
     {
         _scheduler.Update(diff);
+
+        if (!_korm.IsEmpty())
+            UpdateKormFight(diff);
 
         if (!_walkingLeg || !me->movespline->Finalized())
             return;
@@ -5645,6 +5689,40 @@ struct npc_gilneas_endgame_lorna : public ScriptedAI
     }
 
 private:
+    void UpdateKormFight(uint32 diff)
+    {
+        Creature* korm = ObjectAccessor::GetCreature(*me, _korm);
+        if (!korm || !korm->IsAlive() || !me->IsValidAttackTarget(korm))
+        {
+            KormDown();
+            return;
+        }
+
+        if (me->GetVictim() != korm)
+            me->Attack(korm, true);
+
+        if (me->IsWithinMeleeRange(korm))
+        {
+            if (me->isAttackReady())
+                me->SetFacingToObject(korm);
+            DoMeleeAttackIfReady();
+            return;
+        }
+
+        if (_kormShotTimer > diff)
+        {
+            _kormShotTimer -= diff;
+            return;
+        }
+
+        _kormShotTimer = uint32(LornaShotMs.count());
+        if (me->IsWithinDistInMap(korm, LornaShotRange) && !me->HasUnitState(UNIT_STATE_CASTING))
+        {
+            me->SetFacingToObject(korm);
+            DoCast(korm, SPELL_LORNA_SHOOT);
+        }
+    }
+
     void StartLeg(uint8 leg)
     {
         _leg = leg;
@@ -5689,16 +5767,33 @@ private:
 
     void Shoot()
     {
-        if (Creature* grunt = FindGruntOnDeck(me, LornaShotRange, LornaShotMaxDz))
+        if (Creature* grunt = FindHordeOnDeck(me, LornaShotRange, LornaShotMaxDz))
         {
             me->SetFacingToObject(grunt);
             DoCast(grunt, SPELL_LORNA_SHOOT);
         }
     }
 
-    // The explosives are planted here; Korm Bonegrind comes for her (Endgame §5.4).
+    // She plants the explosives at the furnace, and Korm Bonegrind comes up the deck for her. The
+    // explosives and Korm go with the ship's other passengers as it draws up at anchor.
     void ReachFurnaceRoom()
     {
+        if (Transport* ship = me->GetTransport())
+        {
+            for (WorldObject* passenger : ship->GetStaticPassengers())
+            {
+                GameObject* explosives = passenger->ToGameObject();
+                if (!explosives || explosives->GetEntry() != GO_INCENDIARY_EXPLOSIVES)
+                    continue;
+
+                PhasingHandler::AddPhase(explosives, PHASE_ENDGAME, false);
+                PhasingHandler::RemovePhase(explosives, PHASE_EXPLOSIVES_STORED, true);
+            }
+
+            if (!ship->SummonPassenger(NPC_KORM_BONEGRIND, KormSpawn, TEMPSUMMON_CORPSE_TIMED_DESPAWN, nullptr, KormCorpseMs, me))
+                TC_LOG_ERROR("scripts", "npc_gilneas_endgame_lorna: %s could not bring Korm Bonegrind aboard", me->GetGUID().ToString().c_str());
+        }
+
         Talk(SAY_LORNA_EXPLOSIVES);
         MoveOnGunship(me, std::vector<Position>(std::begin(LornaFurnaceRoomPath), std::end(LornaFurnaceRoomPath)), GunshipWalkSpeed, true, LornaFurnaceRoomFacing);
 
@@ -5720,12 +5815,164 @@ private:
 
     TaskScheduler _scheduler;
     ObjectGuid _escort;
+    ObjectGuid _korm;
+    uint32 _kormShotTimer = 0;
     uint8 _leg = 0;
     bool _rappelled = false;
     bool _onRope = false;
     bool _onDeck = false;
     bool _downstairs = false;
     bool _walkingLeg = false;
+};
+
+// 43567 Korm Bonegrind, brought aboard by Lorna as she plants the explosives. He walks up the furnace
+// deck untouchable, then fights whoever has hurt him most on that deck, Lorna when nobody has. He
+// picks his foes himself (passive): nothing finds a path between decks on the ship, so a foe on
+// another deck is ignored, and he never leaves the furnace room until the ship goes down.
+struct npc_gilneas_endgame_korm : public ScriptedAI
+{
+    npc_gilneas_endgame_korm(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        _lorna = summoner->GetGUID();
+    }
+
+    void MoveInLineOfSight(Unit* /*who*/) override { }
+
+    void AttackStart(Unit* who) override
+    {
+        if (_engaged && IsFoeOnDeck(who))
+            ScriptedAI::AttackStart(who);
+    }
+
+    void EnterEvadeMode(EvadeReason /*why*/) override
+    {
+        if (_engaged)
+            HoldGround();
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        if (Creature* lorna = GetLorna())
+            if (npc_gilneas_endgame_lorna* ai = CAST_AI(npc_gilneas_endgame_lorna, lorna->AI()))
+                ai->KormDown();
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!_walkStarted)
+        {
+            _walkStarted = true;
+            MoveOnGunship(me, KormWalkPath, GunshipWalkSpeed, true);
+            return;
+        }
+
+        if (!_engaged)
+        {
+            if (me->movespline->Finalized())
+                Engage();
+            return;
+        }
+
+        if (_retargetTimer <= diff)
+        {
+            _retargetTimer = uint32(KormRetargetMs.count());
+            Retarget();
+        }
+        else
+            _retargetTimer -= diff;
+
+        if (me->GetVictim())
+            DoMeleeAttackIfReady();
+    }
+
+private:
+    void Engage()
+    {
+        _engaged = true;
+        me->SetReactState(REACT_PASSIVE);
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        me->SetTransportHomePosition(me->m_movementInfo.transport.pos);
+
+        if (Creature* lorna = GetLorna())
+            if (npc_gilneas_endgame_lorna* ai = CAST_AI(npc_gilneas_endgame_lorna, lorna->AI()))
+                ai->FightKorm(me);
+
+        Retarget();
+    }
+
+    // The foe on his deck with the most threat; he keeps his victim until another has 10 % more.
+    void Retarget()
+    {
+        Unit* victim = me->GetVictim();
+        Unit* best = nullptr;
+        float bestThreat = 0.0f;
+        float victimThreat = -1.0f;
+        for (HostileReference* ref : me->getThreatManager().getThreatList())
+        {
+            Unit* foe = ref->getTarget();
+            if (!IsFoeOnDeck(foe))
+                continue;
+
+            if (foe == victim)
+                victimThreat = ref->getThreat();
+
+            if (!best || ref->getThreat() > bestThreat)
+            {
+                best = foe;
+                bestThreat = ref->getThreat();
+            }
+        }
+
+        if (victimThreat >= 0.0f && bestThreat <= victimThreat * 1.1f)
+            return;
+
+        if (!best)
+        {
+            if (IsFoeOnDeck(victim))
+                return;
+
+            Creature* lorna = GetLorna();
+            if (IsFoeOnDeck(lorna))
+                best = lorna;
+        }
+
+        if (best == victim)
+            return;
+
+        if (!best)
+        {
+            HoldGround();
+            return;
+        }
+
+        ScriptedAI::AttackStart(best);
+    }
+
+    void HoldGround()
+    {
+        me->AttackStop();
+        me->GetMotionMaster()->Clear();
+        me->StopMoving();
+    }
+
+    bool IsFoeOnDeck(Unit* who) const
+    {
+        return who && who->IsAlive() && who->IsInMap(me) && me->IsValidAttackTarget(who)
+            && std::fabs(who->GetPositionZ() - me->GetPositionZ()) <= KormDeckMaxDz && me->GetExactDist2d(who) <= KormFoeRange;
+    }
+
+    Creature* GetLorna() const
+    {
+        Creature* lorna = _lorna.IsEmpty() ? nullptr : ObjectAccessor::GetCreature(*me, _lorna);
+        return lorna && lorna->IsAlive() && lorna->IsAIEnabled ? lorna : nullptr;
+    }
+
+    ObjectGuid _lorna;
+    uint32 _retargetTimer = 0;
+    bool _walkStarted = false;
+    bool _engaged = false;
 };
 
 // 203428 Orc Gunship: the director. Each beat fires once per loop as the ship's timer passes it, on
@@ -6062,6 +6309,7 @@ void AddSC_gilneas_c4()
     RegisterCreatureAI(npc_gilneas_endgame_hippogryph);
     RegisterCreatureAI(npc_gilneas_endgame_assault_soldier);
     RegisterCreatureAI(npc_gilneas_endgame_lorna);
+    RegisterCreatureAI(npc_gilneas_endgame_korm);
     RegisterGameObjectAI(go_gilneas_endgame_gunship);
     RegisterGameObjectAI(go_gilneas_endgame_rope);
     RegisterSpellAndAuraScriptPair(spell_gilneas_endgame_rope_jump, spell_gilneas_endgame_rope_jump_aura);

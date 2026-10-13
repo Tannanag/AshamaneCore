@@ -5172,7 +5172,8 @@ enum EndgameAssaultBeat
     BEAT_HANDS_UP,
     BEAT_DABU,
     BEAT_DOWNSTAIRS,
-    BEAT_ABOUT_TO_BLOW
+    BEAT_ABOUT_TO_BLOW,
+    BEAT_EXPLOSION
 };
 
 // After the anchor arrival; before the ship's departure (the surrender line is the anchor).
@@ -5975,6 +5976,288 @@ private:
     bool _engaged = false;
 };
 
+/*######
+## Quest 26706 - Endgame: the explosion and the Wyverns home, phase 191
+######*/
+
+// As the ship leaves node 7 of its path it blows: the 42 Generic Triggers (Gigantic AOI) round the
+// ship go off over ~10 s, and the Generic Trigger on the deck force-casts Summon Wyvern on every
+// living player aboard. That gives the kill credit and a Wyvern the player is seated on (the
+// summon's own ride spell 95869 does not exist here, so the core seats them with 46598). The wyvern
+// hangs where the ship was for 2.8 s while it goes down, circles once or twice at 16 yd/s, moves its
+// rider to its second seat and flies them home at 24 yd/s to Keel Harbor, where it sets them down.
+enum EndgameExplosion
+{
+    NPC_GUNSHIP_EXPLOSION_TRIGGER   = 43718,
+    NPC_GUNSHIP_WYVERN_TRIGGER      = 40350,
+
+    SPELL_COSMETIC_HUGE_EXPLOSION   = 46225,
+    SPELL_GUNSHIP_EXPLOSION         = 69111,
+    SPELL_GUNSHIP_EXPLOSION_WATER   = 78293,
+    SPELL_FINALE_EXPLOSION          = 81774,
+    SPELL_FORCE_CAST_SUMMON_WYVERN  = 81780,
+
+    // The one trigger that also sets off the Finale Explosion, amidships on the deck.
+    SPAWN_FINALE_EXPLOSION_TRIGGER  = 804779,
+
+    GUNSHIP_EXPLOSION_NODE          = 7,
+
+    SEAT_WYVERN_CIRCLE              = 0,
+    SEAT_WYVERN_HOME                = 1
+};
+
+// Each trigger goes off four times, the first 1-3.3 s after the explosion and then every 1.2-2.5 s.
+uint32 const ExplosionStartMinMs        = 1000;
+uint32 const ExplosionStartMaxMs        = 3300;
+uint32 const ExplosionStepMinMs         = 1200;
+uint32 const ExplosionStepMaxMs         = 2500;
+uint8 const ExplosionSteps              = 4;
+
+// Where the rider sits on the wyvern's back, in both seats; the seat table alone puts them inside it.
+Position const EndgameWyvernSeat        = { 0.031981125f, 0.0f, 1.3445607f };
+Milliseconds const WyvernHoldMs(2800);
+Milliseconds const WyvernSeatChangeMs(1200);
+Milliseconds const WyvernBoardTimeoutMs(5000);
+float const WyvernCircleSpeed           = 16.0f;
+float const WyvernHomeSpeed             = 24.0f;
+
+std::array<Position, 4> const WyvernCirclePath = { {
+    {  -956.247f, 1610.58f, 117.408f },
+    {  -979.135f, 1611.31f, 125.992f },
+    {  -985.590f, 1631.31f, 126.492f },
+    {  -991.998f, 1698.18f, 144.714f }
+} };
+
+// Over Gilneas to Keel Harbor.
+std::array<Position, 4> const WyvernHomePath = { {
+    { -1053.78f, 1766.91f, 81.0126f },
+    { -1171.05f, 1877.87f, 81.0126f },
+    { -1315.28f, 2030.00f, 63.7347f },
+    { -1336.09f, 2097.85f, 14.5958f }
+} };
+
+// A player seated on a wyvern stays in the ship's passenger list, which would carry them along when the
+// ship moves once they are off the wyvern. Taken off it here, keeping the seat the vehicle has set.
+static void LeaveGunship(Unit* passenger)
+{
+    Transport* ship = passenger->GetTransport();
+    if (!ship)
+        return;
+
+    MovementInfo::TransportInfo const seat = passenger->m_movementInfo.transport;
+    ship->RemovePassenger(passenger);
+    passenger->m_movementInfo.transport = seat;
+}
+
+// 81780 Force Cast Summon Wyvern: the players aboard, not everything within 200 yd of the trigger.
+class spell_gilneas_endgame_summon_wyvern : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_endgame_summon_wyvern);
+
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        Transport* ship = GetCaster()->GetTransport();
+        targets.remove_if([ship](WorldObject* target)
+        {
+            Player* player = target->ToPlayer();
+            return !ship || !player || !player->IsAlive() || player->GetTransport() != ship;
+        });
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_gilneas_endgame_summon_wyvern::FilterTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ENTRY);
+    }
+};
+
+// 43713 Wyvern, summoned under its rider. NullCreatureAI keeps this AI while the rider charms it. It is
+// the rider's minion, so the core unsummons it as soon as they are set down.
+struct npc_gilneas_endgame_wyvern : public NullCreatureAI
+{
+    npc_gilneas_endgame_wyvern(Creature* creature) : NullCreatureAI(creature)
+    {
+        SetFlying();
+
+        _scheduler.Schedule(WyvernBoardTimeoutMs, [this](TaskContext /*context*/)
+        {
+            if (_riderGuid.IsEmpty())
+                me->DespawnOrUnsummon();
+        });
+    }
+
+    void PassengerBoarded(Unit* passenger, int8 seatId, bool apply) override
+    {
+        if (passenger->GetTypeId() != TYPEID_PLAYER)
+            return;
+
+        if (!apply)
+        {
+            // Moving to the second seat the rider moves themself again, and the root the first join
+            // sent went out while they were moving the wyvern: gravity off and the root again, as their own.
+            if (_changingSeat && seatId == SEAT_WYVERN_CIRCLE)
+            {
+                passenger->SetDisableGravity(true);
+                passenger->ClearUnitState(UNIT_STATE_ROOT);
+                passenger->SetControlled(true, UNIT_STATE_ROOT);
+                return;
+            }
+
+            _scheduler.CancelAll();
+            _state = STATE_NONE;
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        Reseat(passenger);
+
+        if (seatId == SEAT_WYVERN_HOME && _changingSeat)
+        {
+            _changingSeat = false;
+            FlyHome();
+            return;
+        }
+
+        if (!_riderGuid.IsEmpty())
+            return;
+
+        _riderGuid = passenger->GetGUID();
+        LeaveGunship(passenger);
+        passenger->CombatStop();
+        SetFlying();
+
+        // Held while the ship goes down beneath it.
+        me->SetControlled(true, UNIT_STATE_ROOT);
+        _scheduler.Schedule(WyvernHoldMs, [this](TaskContext /*context*/)
+        {
+            me->SetControlled(false, UNIT_STATE_ROOT);
+            _passesLeft = urand(1, 2);
+            Fly(WyvernCirclePath, WyvernCircleSpeed);
+            _state = STATE_CIRCLING;
+        });
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+
+        if (_state == STATE_NONE || !me->movespline->Finalized())
+            return;
+
+        if (_state == STATE_CIRCLING)
+        {
+            _state = STATE_NONE;
+            if (--_passesLeft > 0)
+            {
+                Fly(WyvernCirclePath, WyvernCircleSpeed);
+                _state = STATE_CIRCLING;
+                return;
+            }
+
+            _scheduler.Schedule(WyvernSeatChangeMs, [this](TaskContext /*context*/)
+            {
+                ChangeToHomeSeat();
+            });
+            return;
+        }
+
+        // Over Keel Harbor: PassengerBoarded takes it from here as the rider gets off.
+        _state = STATE_NONE;
+        if (Player* rider = GetRider())
+        {
+            // Before the exit, or a rider without gravity counts as flying and gets the vehicle's Parachute.
+            rider->SetDisableGravity(false);
+            LeaveGunship(rider);
+        }
+        DoCastSelf(SPELL_HIPPOGRYPH_EJECT_ALL, true);
+    }
+
+private:
+    enum WyvernState
+    {
+        STATE_NONE,
+        STATE_CIRCLING,
+        STATE_HOMING
+    };
+
+    void SetFlying()
+    {
+        me->SetDisableGravity(true);
+        me->SetByteValue(UNIT_FIELD_BYTES_1, UNIT_BYTES_1_OFFSET_ANIM_TIER, UNIT_BYTE1_FLAG_ALWAYS_STAND | UNIT_BYTE1_FLAG_HOVER);
+    }
+
+    Player* GetRider() const
+    {
+        Player* rider = _riderGuid.IsEmpty() ? nullptr : ObjectAccessor::GetPlayer(*me, _riderGuid);
+        return rider && rider->GetVehicleBase() == me ? rider : nullptr;
+    }
+
+    // Replaces the join event's spline to the seat table's offset.
+    static void Reseat(Unit* passenger)
+    {
+        passenger->m_movementInfo.transport.pos.Relocate(EndgameWyvernSeat.GetPositionX(), EndgameWyvernSeat.GetPositionY(),
+            EndgameWyvernSeat.GetPositionZ(), 0.0f);
+
+        Movement::MoveSplineInit seat(passenger);
+        seat.DisableTransportPathTransformations();
+        seat.MoveTo(EndgameWyvernSeat.GetPositionX(), EndgameWyvernSeat.GetPositionY(), EndgameWyvernSeat.GetPositionZ(), false, true);
+        seat.SetFacing(0.0f);
+        seat.SetTransportEnter();
+        seat.Launch();
+    }
+
+    // One smooth spline, sent uncompressed: the way home spans ~570 yd.
+    void Fly(std::array<Position, 4> const& path, float speed)
+    {
+        Movement::MoveSplineInit init(me);
+        // Launch overwrites the first point with the wyvern's own position.
+        init.Path().emplace_back(me->GetPositionX(), me->GetPositionY(), me->GetPositionZ());
+        for (Position const& node : path)
+            init.Path().emplace_back(node.GetPositionX(), node.GetPositionY(), node.GetPositionZ());
+        init.SetFly();
+        init.SetSmooth();
+        init.SetUncompressed();
+        init.SetVelocity(speed);
+        init.Launch();
+    }
+
+    void ChangeToHomeSeat()
+    {
+        Player* rider = GetRider();
+        if (!rider)
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        // The seat change re-amounts the ride aura (a second ride aura from the same rider would
+        // fail the core's one-vehicle assert); the new seat's join sends it home.
+        _changingSeat = true;
+        rider->ChangeSeat(SEAT_WYVERN_HOME);
+
+        // A seat change the core refused leaves the rider where they are: home all the same.
+        _scheduler.Schedule(WyvernSeatChangeMs, [this](TaskContext /*context*/)
+        {
+            if (!_changingSeat)
+                return;
+
+            _changingSeat = false;
+            FlyHome();
+        });
+    }
+
+    void FlyHome()
+    {
+        Fly(WyvernHomePath, WyvernHomeSpeed);
+        _state = STATE_HOMING;
+    }
+
+    TaskScheduler _scheduler;
+    ObjectGuid _riderGuid;
+    WyvernState _state = STATE_NONE;
+    uint8 _passesLeft = 0;
+    bool _changingSeat = false;
+};
+
 // 203428 Orc Gunship: the director. Each beat fires once per loop as the ship's timer passes it, on
 // whichever of Lorna's party is loaded (passengers exist only while a player is near the ship).
 struct go_gilneas_endgame_gunship : public GameObjectAI
@@ -5992,17 +6275,20 @@ struct go_gilneas_endgame_gunship : public GameObjectAI
 
         KeyFrame const* anchor = nullptr;
         KeyFrame const* warning = nullptr;
+        KeyFrame const* explosion = nullptr;
         for (KeyFrame const& frame : ship->GetKeyFrames())
         {
             if (frame.Node->NodeIndex == EndgameGunshipAnchorNode)
                 anchor = &frame;
             else if (frame.Node->NodeIndex == GUNSHIP_EXPLOSION_WARNING_NODE)
                 warning = &frame;
+            else if (frame.Node->NodeIndex == GUNSHIP_EXPLOSION_NODE)
+                explosion = &frame;
         }
 
-        if (!anchor || !warning || anchor->DepartureTime < anchor->ArriveTime + GunshipHandsUpBeforeSailMs - GunshipAttackFromHandsUpMs)
+        if (!anchor || !warning || !explosion || anchor->DepartureTime < anchor->ArriveTime + GunshipHandsUpBeforeSailMs - GunshipAttackFromHandsUpMs)
         {
-            TC_LOG_ERROR("scripts", "go_gilneas_endgame_gunship: the path of %u has no usable anchor (node %u) or node %u", go->GetEntry(), EndgameGunshipAnchorNode, GUNSHIP_EXPLOSION_WARNING_NODE);
+            TC_LOG_ERROR("scripts", "go_gilneas_endgame_gunship: the path of %u has no usable anchor (node %u) or node %u or %u", go->GetEntry(), EndgameGunshipAnchorNode, GUNSHIP_EXPLOSION_WARNING_NODE, GUNSHIP_EXPLOSION_NODE);
             return;
         }
 
@@ -6019,13 +6305,16 @@ struct go_gilneas_endgame_gunship : public GameObjectAI
             { handsUp, BEAT_HANDS_UP },
             { handsUp + GunshipDabuFromHandsUpMs, BEAT_DABU },
             { handsUp + GunshipDownstairsFromHandsUpMs, BEAT_DOWNSTAIRS },
-            { warning->DepartureTime, BEAT_ABOUT_TO_BLOW }
+            { warning->DepartureTime, BEAT_ABOUT_TO_BLOW },
+            { explosion->DepartureTime, BEAT_EXPLOSION }
         };
         _last = ship->GetTimer() % _period;
     }
 
-    void UpdateAI(uint32 /*diff*/) override
+    void UpdateAI(uint32 diff) override
     {
+        _scheduler.Update(diff);
+
         if (!_period)
             return;
 
@@ -6057,7 +6346,9 @@ private:
         Creature* lorna = nullptr;
         Creature* admiral = nullptr;
         Creature* navigator = nullptr;
+        Creature* wyvernTrigger = nullptr;
         std::vector<Creature*> soldiers;
+        std::vector<Creature*> explosionTriggers;
         std::vector<GameObject*> ropes;
         for (WorldObject* passenger : ship->GetStaticPassengers())
         {
@@ -6077,6 +6368,8 @@ private:
                 case NPC_LORNA_CROWLEY_GUNSHIP: lorna = creature; break;
                 case NPC_ADMIRAL_STORMBLOOD: admiral = creature; break;
                 case NPC_GUNSHIP_NAVIGATOR: navigator = creature; break;
+                case NPC_GUNSHIP_WYVERN_TRIGGER: wyvernTrigger = creature; break;
+                case NPC_GUNSHIP_EXPLOSION_TRIGGER: explosionTriggers.push_back(creature); break;
                 case NPC_GUNSHIP_SHARPSHOOTER:
                 case NPC_GUNSHIP_WORGEN_WARRIOR: soldiers.push_back(creature); break;
                 default: break;
@@ -6176,11 +6469,57 @@ private:
                 if (lornaAI)
                     lornaAI->Say(SAY_LORNA_ABOUT_TO_BLOW);
                 break;
+            case BEAT_EXPLOSION:
+                Explode(wyvernTrigger, explosionTriggers);
+                break;
             default:
                 break;
         }
     }
 
+    // Everyone aboard gets a wyvern at once; the triggers then go off round the ship.
+    void Explode(Creature* wyvernTrigger, std::vector<Creature*> const& explosionTriggers)
+    {
+        if (wyvernTrigger)
+            wyvernTrigger->CastSpell(wyvernTrigger, SPELL_FORCE_CAST_SUMMON_WYVERN, true);
+
+        for (Creature* trigger : explosionTriggers)
+        {
+            ObjectGuid const guid = trigger->GetGUID();
+            bool const finale = trigger->GetSpawnId() == SPAWN_FINALE_EXPLOSION_TRIGGER;
+            uint32 at = urand(ExplosionStartMinMs, ExplosionStartMaxMs);
+            for (uint8 step = 0; step < ExplosionSteps; ++step)
+            {
+                _scheduler.Schedule(Milliseconds(at), [this, guid, step, finale](TaskContext /*context*/)
+                {
+                    Creature* trigger = ObjectAccessor::GetCreature(*go, guid);
+                    if (!trigger || !trigger->IsAlive())
+                        return;
+
+                    switch (step)
+                    {
+                        case 0:
+                        case 3:
+                            trigger->CastSpell(trigger, SPELL_COSMETIC_HUGE_EXPLOSION, true);
+                            break;
+                        case 1:
+                            trigger->CastSpell(trigger, SPELL_GUNSHIP_EXPLOSION_WATER, true);
+                            break;
+                        case 2:
+                            if (finale)
+                                trigger->CastSpell(trigger, SPELL_FINALE_EXPLOSION, true);
+                            break;
+                        default:
+                            break;
+                    }
+                    trigger->CastSpell(trigger, SPELL_GUNSHIP_EXPLOSION, true);
+                });
+                at += urand(ExplosionStepMinMs, ExplosionStepMaxMs);
+            }
+        }
+    }
+
+    TaskScheduler _scheduler;
     std::vector<std::pair<uint32, EndgameAssaultBeat>> _beats;
     uint32 _period = 0;
     uint32 _last = 0;
@@ -6314,4 +6653,6 @@ void AddSC_gilneas_c4()
     RegisterGameObjectAI(go_gilneas_endgame_rope);
     RegisterSpellAndAuraScriptPair(spell_gilneas_endgame_rope_jump, spell_gilneas_endgame_rope_jump_aura);
     RegisterSpellScript(spell_gilneas_endgame_rope_anchor);
+    RegisterSpellScript(spell_gilneas_endgame_summon_wyvern);
+    RegisterCreatureAI(npc_gilneas_endgame_wyvern);
 }

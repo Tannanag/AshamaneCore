@@ -38,6 +38,7 @@
 #include "Player.h"
 #include "QuestDef.h"
 #include "ScriptedCreature.h"
+#include "SmartAI.h"
 #include "SpellAuraEffects.h"
 #include "SpellScript.h"
 #include "TemporarySummon.h"
@@ -6603,6 +6604,213 @@ class spell_gilneas_endgame_rope_anchor : public SpellScript
     }
 };
 
+/*######
+## Quest 26706 - Endgame: the hand-in at Keel Harbor, phase 191
+######*/
+
+// Handing Endgame in to Lorna Crowley 43727 at Keel Harbor: she yells for everyone to board, and the
+// player sees six Gilnean Survivors run from round the camp to the waterfront and up the gangplank of
+// the night elf ship, where each is gone; 12 s later two more follow from two of the same spots. The
+// survivors are the player's own summons, seen by nobody else. One in each wave yells as it reaches
+// the waterfront.
+enum EndgameHandIn
+{
+    NPC_KEEL_HARBOR_SURVIVOR            = 38781,
+
+    SAY_LORNA_EVERYBODY_ONBOARD         = 0,
+    SAY_SURVIVOR_WE_ARE_SAVED           = 0,
+
+    POINT_SURVIVOR_ABOARD               = 1,
+
+    EVENT_SURVIVOR_SAVED                = 1,
+    EVENT_SURVIVOR_ABOARD               = 2
+};
+
+struct KeelHarborRunner
+{
+    Position Spot;
+    // Only the run from spot 2 down its slope needs a corner, or it floats above the ground.
+    Optional<Position> Corner;
+    Position Waterfront;
+    Position Quay;
+    bool Yells;
+};
+
+std::array<KeelHarborRunner, 6> const KeelHarborRunners = { {
+    { { -1354.28f, 2119.52f, 6.23f, 0.052f }, {},                                { -1299.90f, 2104.48f, 5.54f }, { -1280.22f, 2097.56f, 4.98f }, false },
+    { { -1366.75f, 2122.92f, 9.09f, 6.266f }, Position(-1353.19f, 2119.64f, 6.04f), { -1298.95f, 2106.50f, 5.54f }, { -1280.22f, 2097.56f, 4.98f }, false },
+    { { -1350.25f, 2130.69f, 5.82f, 5.393f }, {},                                { -1298.95f, 2106.50f, 5.54f }, { -1282.93f, 2098.85f, 5.04f }, false },
+    { { -1301.44f, 2133.85f, 5.55f, 4.049f }, {},                                { -1297.34f, 2107.28f, 5.54f }, { -1280.22f, 2097.56f, 4.98f }, false },
+    { { -1324.75f, 2096.59f, 5.71f, 0.768f }, {},                                { -1299.90f, 2104.30f, 5.54f }, { -1283.06f, 2098.53f, 5.05f }, true  },
+    { { -1332.80f, 2145.76f, 5.81f, 5.725f }, {},                                { -1298.87f, 2106.58f, 5.54f }, { -1280.22f, 2097.56f, 4.98f }, false }
+} };
+
+// The second wave runs from spots 4 and 5.
+std::array<uint8, 2> const KeelHarborSecondWave = { { 3, 4 } };
+
+// Up the gangplank: along its flat foot, up the steep part and onto the deck, where they are gone.
+std::array<Position, 4> const KeelHarborGangplank = { {
+    { -1281.23f, 2092.81f,  6.47f },
+    { -1281.84f, 2089.96f,  6.49f },
+    { -1283.06f, 2084.26f, 10.84f },
+    { -1284.27f, 2078.56f, 10.65f }
+} };
+
+Milliseconds const KeelHarborFirstWaveMs(300);
+Milliseconds const KeelHarborSecondWaveMs(12100);
+uint32 const KeelHarborSurvivorBackstopMs = 30000;
+float const KeelHarborSceneRange = 150.0f;
+
+class KeelHarborWaveEvent : public BasicEvent
+{
+public:
+    KeelHarborWaveEvent(Player* player, bool secondWave) : _player(player), _secondWave(secondWave) { }
+
+    bool Execute(uint64 /*time*/, uint32 /*diff*/) override
+    {
+        if (!_player->IsInWorld() || _player->GetDistance2d(KeelHarborRunners[0].Spot.GetPositionX(), KeelHarborRunners[0].Spot.GetPositionY()) > KeelHarborSceneRange)
+            return true;
+
+        if (_secondWave)
+        {
+            for (uint8 runner : KeelHarborSecondWave)
+                Summon(KeelHarborRunners[runner].Spot);
+        }
+        else
+        {
+            for (KeelHarborRunner const& runner : KeelHarborRunners)
+                Summon(runner.Spot);
+        }
+        return true;
+    }
+
+private:
+    void Summon(Position const& spot)
+    {
+        if (!_player->SummonCreature(NPC_KEEL_HARBOR_SURVIVOR, spot, TEMPSUMMON_TIMED_DESPAWN, KeelHarborSurvivorBackstopMs))
+            TC_LOG_ERROR("scripts", "Keel Harbor hand-in: could not summon a Gilnean Survivor for %s", _player->GetGUID().ToString().c_str());
+    }
+
+    Player* _player;
+    bool _secondWave;
+};
+
+// Lorna Crowley 43727 at Keel Harbor, who takes Endgame in.
+struct npc_gilneas_keel_harbor_lorna : public ScriptedAI
+{
+    npc_gilneas_keel_harbor_lorna(Creature* creature) : ScriptedAI(creature) { }
+
+    void sQuestReward(Player* player, Quest const* quest, uint32 /*opt*/) override
+    {
+        if (quest->GetQuestId() != QUEST_ENDGAME)
+            return;
+
+        Talk(SAY_LORNA_EVERYBODY_ONBOARD, player);
+        player->m_Events.AddEvent(new KeelHarborWaveEvent(player, false), player->m_Events.CalculateTime(KeelHarborFirstWaveMs.count()));
+        player->m_Events.AddEvent(new KeelHarborWaveEvent(player, true), player->m_Events.CalculateTime(KeelHarborSecondWaveMs.count()));
+    }
+};
+
+// Gilnean Survivor 38781. The camp's own spawns keep their SmartAI; a survivor the player summons at the
+// Endgame hand-in is private to that player from its first create and runs from its spot up the gangplank.
+struct npc_gilneas_keel_harbor_survivor : public SmartAI
+{
+    npc_gilneas_keel_harbor_survivor(Creature* creature) : SmartAI(creature)
+    {
+        // Through the Creature*: TempSummon's copy of the flag is never read. The AI is built inside
+        // AddToWorld, before the first create goes out.
+        if (me->IsSummon())
+            me->SetVisibleBySummonerOnly(true);
+    }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        Player* player = summoner->ToPlayer();
+        if (!player)
+        {
+            SmartAI::IsSummonedBy(summoner);
+            return;
+        }
+
+        KeelHarborRunner const* runner = nullptr;
+        for (KeelHarborRunner const& candidate : KeelHarborRunners)
+            if (me->GetHomePosition().GetExactDist2d(&candidate.Spot) < 0.5f)
+                runner = &candidate;
+
+        if (!runner)
+        {
+            TC_LOG_ERROR("scripts", "Keel Harbor hand-in: Gilnean Survivor summoned at %s is on no run", me->GetHomePosition().ToString().c_str());
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        _boarding = true;
+        _playerGuid = player->GetGUID();
+        me->SetReactState(REACT_PASSIVE);
+        me->setActive(true);
+
+        std::vector<Position> path = { me->GetPosition() };
+        float toWaterfront = 0.0f;
+        if (runner->Corner)
+        {
+            toWaterfront += me->GetExactDist(&*runner->Corner) + runner->Corner->GetExactDist(&runner->Waterfront);
+            path.push_back(*runner->Corner);
+        }
+        else
+            toWaterfront += me->GetExactDist(&runner->Waterfront);
+
+        path.push_back(runner->Waterfront);
+        path.push_back(runner->Quay);
+        path.insert(path.end(), KeelHarborGangplank.begin(), KeelHarborGangplank.end());
+        me->GetMotionMaster()->MoveSmoothPath(POINT_SURVIVOR_ABOARD, path.data(), path.size(), false);
+
+        if (runner->Yells)
+            _events.ScheduleEvent(EVENT_SURVIVOR_SAVED, Milliseconds(uint32(toWaterfront / me->GetSpeed(MOVE_RUN) * 1000.0f)));
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (!_boarding)
+        {
+            SmartAI::MovementInform(type, id);
+            return;
+        }
+
+        if (type == EFFECT_MOTION_TYPE && id == POINT_SURVIVOR_ABOARD)
+            _events.ScheduleEvent(EVENT_SURVIVOR_ABOARD, 1ms);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!_boarding)
+        {
+            SmartAI::UpdateAI(diff);
+            return;
+        }
+
+        _events.Update(diff);
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_SURVIVOR_SAVED:
+                    Talk(SAY_SURVIVOR_WE_ARE_SAVED, ObjectAccessor::GetPlayer(*me, _playerGuid));
+                    break;
+                case EVENT_SURVIVOR_ABOARD:
+                    me->DespawnOrUnsummon();
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+
+private:
+    EventMap _events;
+    ObjectGuid _playerGuid;
+    bool _boarding = false;
+};
+
 void AddSC_gilneas_c4()
 {
     RegisterCreatureAI(npc_gilneas_battle_liam);
@@ -6655,4 +6863,6 @@ void AddSC_gilneas_c4()
     RegisterSpellScript(spell_gilneas_endgame_rope_anchor);
     RegisterSpellScript(spell_gilneas_endgame_summon_wyvern);
     RegisterCreatureAI(npc_gilneas_endgame_wyvern);
+    RegisterCreatureAI(npc_gilneas_keel_harbor_lorna);
+    RegisterCreatureAI(npc_gilneas_keel_harbor_survivor);
 }

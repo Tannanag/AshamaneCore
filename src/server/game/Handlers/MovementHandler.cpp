@@ -339,7 +339,7 @@ void WorldSession::HandleMovementOpcode(OpcodeClient opcode, MovementInfo& movem
 
         // transports size limited
         // (also received at zeppelin leave by some reason with t_* as absolute in continent coordinates, can be safely skipped)
-        if (fabs(movementInfo.transport.pos.GetPositionX()) > 75.0f || fabs(movementInfo.transport.pos.GetPositionY()) > 75.0f || fabs(movementInfo.transport.pos.GetPositionZ()) > 75.0f)
+        if (fabs(movementInfo.transport.pos.GetPositionX()) > 250.0f || fabs(movementInfo.transport.pos.GetPositionY()) > 250.0f || fabs(movementInfo.transport.pos.GetPositionZ()) > 250.0f)
         {
             return;
         }

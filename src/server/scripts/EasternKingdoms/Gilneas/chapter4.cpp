@@ -5318,6 +5318,7 @@ enum EndgameAssault
     SPELL_FOR_GILNEAS               = 81790,
     SPELL_ROPE_JUMP_1               = 81421,
     SPELL_ROPE_JUMP_2               = 81422,
+    SPELL_ROPE_ANCHOR_1             = 81974,
     SPELL_ROPE_ANCHOR_2             = 81992,
     SPELL_SURRENDER                 = 81875,
     SPELL_SHARPSHOOTER_SHOOT        = 6660,
@@ -6900,6 +6901,8 @@ struct go_gilneas_endgame_rope : public GameObjectAI
 // 81421 Jump 1 / 81422 Jump 2: down a port / starboard rope to the deck. A creature set down by the
 // rope would fall from the vehicle's position to the sea below the ship (the exit looks for ground
 // under it), so its fall is stopped where the rope stands on the deck.
+// The line (Rope 1/2, a 2 s channel) is not triggered here: seating the rider a tick later interrupts
+// every channel it has, so the rope cast it once the rider is aboard (npc_gilneas_endgame_rope).
 class spell_gilneas_endgame_rope_jump : public SpellScript
 {
     PrepareSpellScript(spell_gilneas_endgame_rope_jump);
@@ -6910,15 +6913,39 @@ class spell_gilneas_endgame_rope_jump : public SpellScript
             target = rope;
     }
 
+    void SkipLine(SpellEffIndex effIndex)
+    {
+        PreventHitDefaultEffect(effIndex);
+    }
+
     void Register() override
     {
         OnObjectTargetSelect += SpellObjectTargetSelectFn(spell_gilneas_endgame_rope_jump::SelectRope, EFFECT_0, TARGET_UNIT_NEARBY_ENTRY);
+        OnEffectLaunch += SpellEffectFn(spell_gilneas_endgame_rope_jump::SkipLine, EFFECT_1, SPELL_EFFECT_TRIGGER_SPELL);
+        OnEffectLaunchTarget += SpellEffectFn(spell_gilneas_endgame_rope_jump::SkipLine, EFFECT_1, SPELL_EFFECT_TRIGGER_SPELL);
     }
 };
 
+// A player rides the rope with gravity off, as the seat does not do it: with gravity the client drops
+// out of the seat at once while the server holds them on the rope. Gravity comes back just before the
+// exit, or the exit would take them for flying and open a parachute.
 class spell_gilneas_endgame_rope_jump_aura : public AuraScript
 {
     PrepareAuraScript(spell_gilneas_endgame_rope_jump_aura);
+
+    void AfterApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (Unit* caster = GetCaster())
+            if (Player* player = caster->ToPlayer())
+                player->SetDisableGravity(true);
+    }
+
+    void BeforeRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (Unit* caster = GetCaster())
+            if (Player* player = caster->ToPlayer())
+                player->SetDisableGravity(false);
+    }
 
     void AfterRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
@@ -6942,7 +6969,24 @@ class spell_gilneas_endgame_rope_jump_aura : public AuraScript
 
     void Register() override
     {
+        AfterEffectApply += AuraEffectApplyFn(spell_gilneas_endgame_rope_jump_aura::AfterApply, EFFECT_0, SPELL_AURA_CONTROL_VEHICLE, AURA_EFFECT_HANDLE_REAL);
+        OnEffectRemove += AuraEffectRemoveFn(spell_gilneas_endgame_rope_jump_aura::BeforeRemove, EFFECT_0, SPELL_AURA_CONTROL_VEHICLE, AURA_EFFECT_HANDLE_REAL);
         AfterEffectRemove += AuraEffectRemoveFn(spell_gilneas_endgame_rope_jump_aura::AfterRemove, EFFECT_0, SPELL_AURA_CONTROL_VEHICLE, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+// 43793 Gilneas Vehicle Rope on the deck: as a rider is seated it casts the line from the rafter rope on
+// its side (Rope 1 port, Rope 2 starboard), which runs the 2 s of the ride.
+struct npc_gilneas_endgame_rope : public NullCreatureAI
+{
+    npc_gilneas_endgame_rope(Creature* creature) : NullCreatureAI(creature) { }
+
+    void PassengerBoarded(Unit* passenger, int8 /*seatId*/, bool apply) override
+    {
+        if (!apply || !me->GetTransport() || me->GetTransOffsetZ() >= GunshipRopeDeckMaxZ)
+            return;
+
+        passenger->CastSpell(passenger, me->GetTransOffsetY() < 0.0f ? SPELL_ROPE_ANCHOR_1 : SPELL_ROPE_ANCHOR_2, true);
     }
 };
 
@@ -7222,6 +7266,7 @@ void AddSC_gilneas_c4()
     RegisterGameObjectAI(go_gilneas_endgame_gunship);
     RegisterGameObjectAI(go_gilneas_endgame_rope);
     RegisterSpellAndAuraScriptPair(spell_gilneas_endgame_rope_jump, spell_gilneas_endgame_rope_jump_aura);
+    RegisterCreatureAI(npc_gilneas_endgame_rope);
     RegisterSpellScript(spell_gilneas_endgame_rope_anchor);
     RegisterSpellScript(spell_gilneas_endgame_summon_wyvern);
     RegisterCreatureAI(npc_gilneas_endgame_wyvern);

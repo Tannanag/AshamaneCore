@@ -4745,9 +4745,37 @@ private:
     ObjectGuid _playerGuid;
 };
 
+// A creature_text line, its voice and its emote, for this player alone.
+static void SayWithVoiceToPlayer(Creature* speaker, uint8 group, Player* player)
+{
+    CreatureTextMap const& texts = sCreatureTextMgr->GetTextMap();
+    auto holder = texts.find(speaker->GetEntry());
+    if (holder == texts.end())
+        return;
+
+    auto lines = holder->second.find(group);
+    if (lines == holder->second.end() || lines->second.empty())
+        return;
+
+    CreatureTextEntry const& line = lines->second.front();
+    LocaleConstant const locale = player->GetSession()->GetSessionDbLocaleIndex();
+    std::string const text = sCreatureTextMgr->GetLocalizedChatString(speaker->GetEntry(), speaker->getGender(), group, line.id, locale);
+    if (text.empty())
+        return;
+
+    if (line.emote)
+        speaker->HandleEmoteCommand(line.emote);
+    if (line.sound)
+        speaker->PlayDirectSound(line.sound, player);
+
+    WorldPackets::Chat::Chat packet;
+    packet.Initialize(line.type, line.lang, speaker, player, text, 0, "", locale);
+    player->SendDirectMessage(packet.Write());
+}
+
 // 51083 - Gilneas Funeral Camera. The player rides it, hidden, while it pans round the funeral: Genn
 // blesses Liam, Lorna and Crowley say farewell, and Genn swears to return. Then it puts them down by
-// Krennan. If the player leaves early, the funeral is simply gone.
+// Krennan, as it does if the player leaves early. Only that player hears the lines.
 struct npc_gilneas_funeral_camera : public NullCreatureAI
 {
     npc_gilneas_funeral_camera(Creature* creature) : NullCreatureAI(creature)
@@ -4776,7 +4804,7 @@ struct npc_gilneas_funeral_camera : public NullCreatureAI
         if (!apply)
         {
             if (!_ending)
-                EndFuneral(false);
+                EndFuneral();
             return;
         }
 
@@ -4845,7 +4873,7 @@ struct npc_gilneas_funeral_camera : public NullCreatureAI
 
         _scheduler.Schedule(FuneralEndMs, [this](TaskContext /*context*/)
         {
-            EndFuneral(true);
+            EndFuneral();
         });
     }
 
@@ -4866,8 +4894,10 @@ private:
     {
         _scheduler.Schedule(when, [this, entry, group](TaskContext /*context*/)
         {
-            if (Creature* speaker = GetMourner(entry))
-                speaker->AI()->Talk(group, ObjectAccessor::GetPlayer(*me, _playerGuid));
+            Creature* speaker = GetMourner(entry);
+            Player* player = ObjectAccessor::GetPlayer(*me, _playerGuid);
+            if (speaker && player)
+                SayWithVoiceToPlayer(speaker, group, player);
         });
     }
 
@@ -4879,7 +4909,8 @@ private:
         return nullptr;
     }
 
-    void EndFuneral(bool sendHome)
+    // Ends it on time or when the player leaves the camera early: either way they are set down by Krennan.
+    void EndFuneral()
     {
         _ending = true;
         _panning = false;
@@ -4901,13 +4932,10 @@ private:
             }
         }
 
-        if (sendHome)
-        {
-            me->SetControlled(false, UNIT_STATE_ROOT);
-            DoCastSelf(SPELL_FUNERAL_EJECT_ALL, true);
-            if (player)
-                DoCast(player, SPELL_FUNERAL_EXIT, true);
-        }
+        me->SetControlled(false, UNIT_STATE_ROOT);
+        DoCastSelf(SPELL_FUNERAL_EJECT_ALL, true);
+        if (player && player->IsInWorld() && !player->GetSession()->PlayerLogout())
+            DoCast(player, SPELL_FUNERAL_EXIT, true);
 
         me->DespawnOrUnsummon(Milliseconds(500));
     }

@@ -339,6 +339,9 @@ void WorldSession::HandleMovementOpcode(OpcodeClient opcode, MovementInfo& movem
 
         // transports size limited
         // (also received at zeppelin leave by some reason with t_* as absolute in continent coordinates, can be safely skipped)
+        // 250 yd, as Player::LoadFromDB allows: some transports are bigger than 75 yd from their centre (the Gilneas Orc
+        // Gunship's rafters are ~90 yd up), and a packet dropped here leaves the player off the transport server-side,
+        // stuck where they boarded, so their spells fail line of sight and creatures chase them through the hull.
         if (fabs(movementInfo.transport.pos.GetPositionX()) > 250.0f || fabs(movementInfo.transport.pos.GetPositionY()) > 250.0f || fabs(movementInfo.transport.pos.GetPositionZ()) > 250.0f)
         {
             return;

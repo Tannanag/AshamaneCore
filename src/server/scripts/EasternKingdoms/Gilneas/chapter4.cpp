@@ -5338,6 +5338,9 @@ enum EndgameAssault
 
     // Sent by the rope's ride aura as it lets a creature go on the deck.
     ACTION_ENDGAME_ROPE_LANDED      = 4370301,
+    // Sent by the rope's ride aura when the ride never started: two jumpers given the same seat in one
+    // update, and the second is turned away still on the rafters.
+    ACTION_ENDGAME_ROPE_MISSED      = 4370302,
 
     // The party's spawns on the rafters and the upper deck (map 749).
     SPAWN_LORNA_GUNSHIP             = 804788,
@@ -5379,6 +5382,8 @@ int32 const GunshipDownstairsFromHandsUpMs  = 10900;
 float const GunshipRopeDeckMaxZ             = 60.0f;
 float const GunshipRopeSideMinY             = 5.0f;
 float const GunshipRopeSearchRange          = 120.0f;
+Milliseconds const GunshipRopeRetryMs(300);
+uint8 const GunshipRopeMaxTries             = 5;
 
 float const GunshipRunSpeed                 = 8.0f;
 float const GunshipWalkSpeed                = 2.5f;
@@ -5423,6 +5428,10 @@ float const KormDeckMaxDz               = 6.0f;
 float const KormFoeRange                = 40.0f;
 Milliseconds const KormRetargetMs(1000);
 
+// The decks are 18 yd or more apart (lower 6-13, main 30-36, rafters 85-90 on the ship).
+float const GruntDeckMaxDz              = 10.0f;
+Milliseconds const GruntRetargetMs(1000);
+
 // The worgen who join at the rappel; the first rides the starboard rope down and follows Lorna.
 std::array<Position, 4> const GunshipJoiningWorgen = { {
     { 4.25f, 4.02f, 84.80f, 0.052f },
@@ -5452,6 +5461,11 @@ float const LornaShotRange              = 30.0f;
 float const SharpshooterScanRange       = 30.0f;
 float const GunshipWorgenScanRange      = 12.0f;
 Milliseconds const AssaultScanMs(1500);
+
+static bool IsOnGunshipRafters(Unit const* unit)
+{
+    return unit->GetTransport() && !unit->GetVehicle() && unit->GetTransOffsetZ() >= GunshipRopeDeckMaxZ;
+}
 
 // A spline in the ship's own coordinates, from wherever the mover stands on it.
 static void MoveOnGunship(Creature* mover, std::vector<Position> const& points, float speed, bool walk, float facing = -1.0f)
@@ -5610,8 +5624,13 @@ struct npc_gilneas_endgame_assault_soldier : public ScriptedAI
 
     void DoAction(int32 action) override
     {
-        if (action == ACTION_ENDGAME_ROPE_LANDED && _awaitingLanding)
+        if (!_awaitingLanding)
+            return;
+
+        if (action == ACTION_ENDGAME_ROPE_LANDED)
             Landed();
+        else if (action == ACTION_ENDGAME_ROPE_MISSED)
+            RetryJump();
     }
 
     // Off the rafters: to the rope, then down it after delayMs, then along route to a post. A soldier
@@ -5631,21 +5650,12 @@ struct npc_gilneas_endgame_assault_soldier : public ScriptedAI
         _route = route;
         _routeFacing = facing;
         _fightOnLanding = fightOnLanding;
+        _jumpSpell = spellId;
+        _jumpTries = 0;
 
-        _scheduler.Schedule(Milliseconds(delayMs), [this, spellId](TaskContext /*context*/)
+        _scheduler.Schedule(Milliseconds(delayMs), [this](TaskContext /*context*/)
         {
-            _awaitingLanding = true;
-            me->CastSpell(me, spellId, true);
-            _scheduler.Schedule(Milliseconds(RopeLandingTimeoutMs), [this](TaskContext /*context*/)
-            {
-                if (!_awaitingLanding)
-                    return;
-
-                if (me->GetVehicle())
-                    TC_LOG_ERROR("scripts", "npc_gilneas_endgame_assault_soldier: %s is still on its rope after %u ms", me->GetGUID().ToString().c_str(), RopeLandingTimeoutMs);
-                else
-                    Landed();
-            });
+            Jump();
         });
     }
 
@@ -5718,8 +5728,49 @@ struct npc_gilneas_endgame_assault_soldier : public ScriptedAI
     }
 
 private:
+    void Jump()
+    {
+        _awaitingLanding = true;
+        ++_jumpTries;
+        me->CastSpell(me, _jumpSpell, true);
+        _scheduler.Schedule(Milliseconds(RopeLandingTimeoutMs), GROUP_ROPE_LANDING, [this](TaskContext /*context*/)
+        {
+            if (!_awaitingLanding)
+                return;
+
+            if (me->GetVehicle())
+                TC_LOG_ERROR("scripts", "npc_gilneas_endgame_assault_soldier: %s is still on its rope after %u ms", me->GetGUID().ToString().c_str(), RopeLandingTimeoutMs);
+            else if (IsOnGunshipRafters(me))
+                RetryJump();
+            else
+                Landed();
+        });
+    }
+
+    // Still on the rafters: the deck route from here would run straight through the ship, so it
+    // jumps again, and after too many misses stays up there and fights.
+    void RetryJump()
+    {
+        _scheduler.CancelGroup(GROUP_ROPE_LANDING);
+        if (_jumpTries >= GunshipRopeMaxTries)
+        {
+            TC_LOG_ERROR("scripts", "npc_gilneas_endgame_assault_soldier: %s found no rope after %u tries, staying on the rafters", me->GetGUID().ToString().c_str(), uint32(_jumpTries));
+            _awaitingLanding = false;
+            _post = me->m_movementInfo.transport.pos;
+            _hasPost = true;
+            _fighting = true;
+            return;
+        }
+
+        _scheduler.Schedule(GunshipRopeRetryMs, GROUP_ROPE_LANDING, [this](TaskContext /*context*/)
+        {
+            Jump();
+        });
+    }
+
     void Landed()
     {
+        _scheduler.CancelGroup(GROUP_ROPE_LANDING);
         _awaitingLanding = false;
         if (_route.empty())
         {
@@ -5736,10 +5787,14 @@ private:
         MoveOnGunship(me, _route, GunshipRunSpeed, false, _routeFacing);
     }
 
+    enum { GROUP_ROPE_LANDING = 1 };
+
     TaskScheduler _scheduler;
     std::vector<Position> _route;
     Position _post;
     float _routeFacing = -1.0f;
+    uint32 _jumpSpell = 0;
+    uint8 _jumpTries = 0;
     uint32 _shootTimer = 0;
     uint32 _cleaveTimer = 0;
     bool _ranged = false;
@@ -5775,7 +5830,23 @@ struct npc_gilneas_endgame_lorna : public ScriptedAI
 
     void DoAction(int32 action) override
     {
-        if (action != ACTION_ENDGAME_ROPE_LANDED || !_onRope)
+        if (!_onRope)
+            return;
+
+        if (action == ACTION_ENDGAME_ROPE_MISSED)
+        {
+            if (++_jumpTries > GunshipRopeMaxTries)
+                return;
+
+            _scheduler.Schedule(GunshipRopeRetryMs, [this](TaskContext /*context*/)
+            {
+                if (_onRope && IsOnGunshipRafters(me))
+                    me->CastSpell(me, SPELL_ROPE_JUMP_1, true);
+            });
+            return;
+        }
+
+        if (action != ACTION_ENDGAME_ROPE_LANDED)
             return;
 
         _onRope = false;
@@ -5807,13 +5878,14 @@ struct npc_gilneas_endgame_lorna : public ScriptedAI
 
         _rappelled = true;
         _onRope = true;
+        _jumpTries = 0;
         _escort = escort;
         me->SetUInt32Value(UNIT_NPC_EMOTESTATE, 0);
         me->CastSpell(me, SPELL_ROPE_JUMP_1, true);
 
         _scheduler.Schedule(LornaRunToBowMs, [this](TaskContext context)
         {
-            if (me->GetVehicle())
+            if (me->GetVehicle() || (IsOnGunshipRafters(me) && _jumpTries <= GunshipRopeMaxTries))
             {
                 context.Repeat(Milliseconds(500));
                 return;
@@ -6006,6 +6078,7 @@ private:
     ObjectGuid _korm;
     uint32 _kormShotTimer = 0;
     uint8 _leg = 0;
+    uint8 _jumpTries = 0;
     bool _rappelled = false;
     bool _onRope = false;
     bool _onDeck = false;
@@ -6161,6 +6234,99 @@ private:
     uint32 _retargetTimer = 0;
     bool _walkStarted = false;
     bool _engaged = false;
+};
+
+// 42141 Gunship Grunt: fights only foes aboard the ship and on its own deck. Nothing finds a path
+// between decks, and a chase after someone the server does not have on the ship takes its height from
+// the sea below, so either would walk the grunt through the hull. Anyone else is left alone: the grunt
+// holds its ground until a foe comes to its deck, and goes home when none is left.
+struct npc_gilneas_endgame_grunt : public ScriptedAI
+{
+    npc_gilneas_endgame_grunt(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        _retargetTimer = 0;
+    }
+
+    void AttackStart(Unit* who) override
+    {
+        if (IsFoeOnDeck(who))
+            ScriptedAI::AttackStart(who);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!me->IsInCombat())
+            return;
+
+        if (_retargetTimer <= diff)
+        {
+            _retargetTimer = uint32(GruntRetargetMs.count());
+            Retarget();
+        }
+        else
+            _retargetTimer -= diff;
+
+        if (IsFoeOnDeck(me->GetVictim()))
+            DoMeleeAttackIfReady();
+    }
+
+private:
+    // The foe on its deck with the most threat; it keeps its victim until another has 10 % more.
+    void Retarget()
+    {
+        if (me->getThreatManager().isThreatListEmpty())
+        {
+            EnterEvadeMode(EVADE_REASON_NO_HOSTILES);
+            return;
+        }
+
+        Unit* victim = me->GetVictim();
+        Unit* best = nullptr;
+        float bestThreat = 0.0f;
+        float victimThreat = -1.0f;
+        for (HostileReference* ref : me->getThreatManager().getThreatList())
+        {
+            Unit* foe = ref->getTarget();
+            if (!IsFoeOnDeck(foe))
+                continue;
+
+            if (foe == victim)
+                victimThreat = ref->getThreat();
+
+            if (!best || ref->getThreat() > bestThreat)
+            {
+                best = foe;
+                bestThreat = ref->getThreat();
+            }
+        }
+
+        if (!best)
+        {
+            if (victim || !me->movespline->Finalized())
+            {
+                me->AttackStop();
+                me->GetMotionMaster()->Clear();
+                me->StopMoving();
+            }
+            return;
+        }
+
+        if (best == victim || (victimThreat >= 0.0f && bestThreat <= victimThreat * 1.1f))
+            return;
+
+        ScriptedAI::AttackStart(best);
+    }
+
+    bool IsFoeOnDeck(Unit* who) const
+    {
+        return who && who->IsAlive() && who->IsInMap(me) && !who->GetVehicle() && who->GetTransport()
+            && who->GetTransport() == me->GetTransport() && me->IsValidAttackTarget(who)
+            && std::fabs(who->GetTransOffsetZ() - me->GetTransOffsetZ()) <= GruntDeckMaxDz;
+    }
+
+    uint32 _retargetTimer = 0;
 };
 
 /*######
@@ -6760,6 +6926,13 @@ class spell_gilneas_endgame_rope_jump_aura : public AuraScript
         if (!caster || caster->GetTypeId() != TYPEID_UNIT || caster->GetVehicle() || !caster->GetTransport())
             return;
 
+        if (IsOnGunshipRafters(caster))
+        {
+            if (caster->IsAIEnabled)
+                caster->ToCreature()->AI()->DoAction(ACTION_ENDGAME_ROPE_MISSED);
+            return;
+        }
+
         Movement::MoveSplineInit stop(caster);
         stop.Stop();
 
@@ -7045,6 +7218,7 @@ void AddSC_gilneas_c4()
     RegisterCreatureAI(npc_gilneas_endgame_assault_soldier);
     RegisterCreatureAI(npc_gilneas_endgame_lorna);
     RegisterCreatureAI(npc_gilneas_endgame_korm);
+    RegisterCreatureAI(npc_gilneas_endgame_grunt);
     RegisterGameObjectAI(go_gilneas_endgame_gunship);
     RegisterGameObjectAI(go_gilneas_endgame_rope);
     RegisterSpellAndAuraScriptPair(spell_gilneas_endgame_rope_jump, spell_gilneas_endgame_rope_jump_aura);

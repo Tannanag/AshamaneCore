@@ -4629,11 +4629,25 @@ enum PatriarchsBlessing
 {
     QUEST_PATRIARCHS_BLESSING           = 24679,
 
-    NPC_LORNA_CROWLEY_FUNERAL           = 50880,
+    NPC_GILNEAS_FUNERAL_CAMERA          = 51083,
+    NPC_LORNA_CROWLEY_FUNERAL           = 50881,
     NPC_KING_GENN_FUNERAL               = 50893,
-    NPC_PRINCE_LIAM_FUNERAL             = 50898,
     NPC_LORD_CROWLEY_FUNERAL            = 50902,
-    NPC_GILNEAN_MILITIA_FUNERAL         = 50910,
+    NPC_FUNERAL_CLONE                   = 51146,
+
+    GO_LIAMS_COFFIN                     = 207626,
+    GO_LIAMS_COFFIN_LID                 = 207999,
+
+    SPELL_FUNERAL_FADE_TO_BLACK         = 89404,
+    SPELL_SUMMON_FUNERAL_CAMERA         = 94244,
+    SPELL_FUNERAL_CUSTOM_RIDE           = 94245,
+    SPELL_SUMMON_GENN_FUNERAL           = 94246,
+    SPELL_SUMMON_CROWLEY_FUNERAL        = 94252,
+    SPELL_SUMMON_LORNA_FUNERAL          = 94254,
+    SPELL_SUMMON_CLONE_FUNERAL          = 94256,
+    SPELL_FUNERAL_MIRROR_IMAGE          = 93996,
+    SPELL_FUNERAL_EJECT_ALL             = 51254,
+    SPELL_FUNERAL_EXIT                  = 94260,
 
     SAY_GENN_FUNERAL_BLESS              = 0,
     SAY_GENN_FUNERAL_BELONGS            = 1,
@@ -4645,55 +4659,55 @@ enum PatriarchsBlessing
 struct FuneralPlace
 {
     uint32 Entry;
+    uint32 SpellId;
     Position Pos;
 };
 
-// On the paved floor before the tomb, which faces 0.419: Liam lies on the funeral spot, Genn at his side, Crowley
-// and Lorna across from him, two militia at his feet facing the tomb and two flanking it.
+// East of Liam's coffin, facing it: the clone stands in for the player, hidden in the camera.
 FuneralPlace const FuneralPlaces[] =
 {
-    { NPC_PRINCE_LIAM_FUNERAL,      { -1644.36f, 1903.43f, 30.07f, 0.4190f } },
-    { NPC_KING_GENN_FUNERAL,        { -1644.68f, 1905.03f, 29.95f, 5.1314f } },
-    { NPC_LORD_CROWLEY_FUNERAL,     { -1643.98f, 1901.73f, 30.08f, 1.9898f } },
-    { NPC_LORNA_CROWLEY_FUNERAL,    { -1642.52f, 1902.38f, 30.04f, 1.9898f } },
-    { NPC_GILNEAN_MILITIA_FUNERAL,  { -1641.78f, 1905.88f, 29.95f, 3.5606f } },
-    { NPC_GILNEAN_MILITIA_FUNERAL,  { -1640.80f, 1903.69f, 29.95f, 3.5606f } },
-    { NPC_GILNEAN_MILITIA_FUNERAL,  { -1647.46f, 1905.10f, 29.95f, 0.4190f } },
-    { NPC_GILNEAN_MILITIA_FUNERAL,  { -1645.18f, 1899.99f, 30.06f, 0.4190f } },
+    { NPC_KING_GENN_FUNERAL,        SPELL_SUMMON_GENN_FUNERAL,    { -1644.2379f, 1904.0660f, 30.041637f, 3.5604715f } },
+    { NPC_LORD_CROWLEY_FUNERAL,     SPELL_SUMMON_CROWLEY_FUNERAL, { -1642.3507f, 1907.4670f, 30.034971f, 3.5779250f } },
+    { NPC_LORNA_CROWLEY_FUNERAL,    SPELL_SUMMON_LORNA_FUNERAL,   { -1640.8837f, 1903.5955f, 30.034971f, 3.3510323f } },
+    { NPC_FUNERAL_CLONE,            SPELL_SUMMON_CLONE_FUNERAL,   { -1640.6805f, 1905.8541f, 30.034971f, 3.6826446f } },
 };
 
-// From the summon. The lines run 7.0, ~5, 7.4, 3.5 and 3.9 s.
-Milliseconds const FuneralGennBlessMs(2000);
-Milliseconds const FuneralGennBelongsMs(10000);
-Milliseconds const FuneralLornaMs(16000);
-Milliseconds const FuneralCrowleyMs(24500);
-Milliseconds const FuneralGennKneelMs(29000);
-Milliseconds const FuneralGennReturnMs(30500);
-Milliseconds const FuneralSaluteMs(35500);
-Milliseconds const FuneralGennRiseMs(38000);
-Milliseconds const FuneralEndMs(41000);
+Position const FuneralCameraPos = { -1644.0538f, 1904.0173f, 30.961607f, 3.0543261f };
+Position const FuneralCoffinPos = { -1645.5660f, 1902.8091f, 29.996342f, 5.0963620f };
+Position const FuneralCrowleyStepPos = { -1645.0100f, 1906.0300f, 29.951637f };
+
+// The camera's pan round the mourners, from where it is summoned; at this speed it takes 46.4 s.
+std::array<Position, 5> const FuneralCameraPath = { {
+    { -1634.3403f, 1906.0747f, 31.936602f },
+    { -1633.3108f, 1902.1945f, 33.546100f },
+    { -1637.3646f, 1900.1580f, 33.097385f },
+    { -1641.7709f, 1898.9166f, 33.097385f },
+    { -1646.7135f, 1899.0348f, 30.598402f }
+} };
+float const FuneralCameraSpeed = 0.637855f;
+
+// From the moment the player is seated in the camera.
+Milliseconds const FuneralCastMs(1200);
+Milliseconds const FuneralGennBlessMs(8000);
+Milliseconds const FuneralGennBelongsMs(17750);
+Milliseconds const FuneralLornaMs(25900);
+Milliseconds const FuneralCrowleyStepMs(33050);
+Milliseconds const FuneralCrowleyMs(35200);
+Milliseconds const FuneralGennReturnMs(42900);
+Milliseconds const FuneralEndMs(49900);
 Milliseconds const FuneralPlayerCheckMs(1000);
-uint32 const FuneralDespawnBackstopMs = 60000;
+uint32 const FuneralDespawnBackstopMs = 70000;
 float const FuneralSceneRange = 50.0f;
 
-// The whole cast is summoned by the player in one tick, so each keeps its own part of one clock. Private to that
-// player, out of every fight, and gone at the end, with the player, or once the quest is dropped.
+// Genn, Crowley, Lorna and the player's clone: private to that player and out of every fight. The camera
+// runs their lines; each goes on its own if the player is gone.
 struct npc_gilneas_funeral_mourner : public ScriptedAI
 {
     npc_gilneas_funeral_mourner(Creature* creature) : ScriptedAI(creature)
     {
-        if (!me->IsSummon())
-            return;
-
-        // Through the Creature*: TempSummon's copy of the flag is never read. The AI is built inside AddToWorld,
-        // before the first create goes out, so Liam is already lying when he appears.
-        me->SetVisibleBySummonerOnly(true);
-        me->SetSheath(SHEATH_STATE_UNARMED);
-        if (me->GetEntry() == NPC_PRINCE_LIAM_FUNERAL)
-        {
-            me->SetStandState(UNIT_STAND_STATE_DEAD);
-            me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
-        }
+        // Through the Creature*: TempSummon's copy of the flag is never read.
+        if (me->IsSummon())
+            me->SetVisibleBySummonerOnly(true);
     }
 
     void IsSummonedBy(Unit* summoner) override
@@ -4709,48 +4723,12 @@ struct npc_gilneas_funeral_mourner : public ScriptedAI
         _scheduler.Schedule(FuneralPlayerCheckMs, [this](TaskContext context)
         {
             Player* player = ObjectAccessor::GetPlayer(*me, _playerGuid);
-            if (!player || player->GetQuestStatus(QUEST_PATRIARCHS_BLESSING) == QUEST_STATUS_NONE
-                || !me->IsWithinDist(player, FuneralSceneRange))
+            if (!player || !me->IsWithinDist(player, FuneralSceneRange))
             {
                 me->DespawnOrUnsummon();
                 return;
             }
             context.Repeat();
-        });
-
-        switch (me->GetEntry())
-        {
-            case NPC_KING_GENN_FUNERAL:
-                ScheduleSay(FuneralGennBlessMs, SAY_GENN_FUNERAL_BLESS);
-                ScheduleSay(FuneralGennBelongsMs, SAY_GENN_FUNERAL_BELONGS);
-                _scheduler.Schedule(FuneralGennKneelMs, [this](TaskContext /*context*/)
-                {
-                    me->SetStandState(UNIT_STAND_STATE_KNEEL);
-                });
-                ScheduleSay(FuneralGennReturnMs, SAY_GENN_FUNERAL_RETURN);
-                _scheduler.Schedule(FuneralGennRiseMs, [this](TaskContext /*context*/)
-                {
-                    me->SetStandState(UNIT_STAND_STATE_STAND);
-                });
-                break;
-            case NPC_LORNA_CROWLEY_FUNERAL:
-                ScheduleSay(FuneralLornaMs, SAY_LORNA_FUNERAL);
-                ScheduleEmote(FuneralSaluteMs, EMOTE_ONESHOT_BOW);
-                break;
-            case NPC_LORD_CROWLEY_FUNERAL:
-                ScheduleSay(FuneralCrowleyMs, SAY_CROWLEY_FUNERAL);
-                ScheduleEmote(FuneralSaluteMs, EMOTE_ONESHOT_SALUTE);
-                break;
-            case NPC_GILNEAN_MILITIA_FUNERAL:
-                ScheduleEmote(FuneralSaluteMs, EMOTE_ONESHOT_SALUTE);
-                break;
-            default:
-                break;
-        }
-
-        _scheduler.Schedule(FuneralEndMs, [this](TaskContext /*context*/)
-        {
-            me->DespawnOrUnsummon();
         });
     }
 
@@ -4763,24 +4741,201 @@ struct npc_gilneas_funeral_mourner : public ScriptedAI
     }
 
 private:
-    void ScheduleSay(Milliseconds when, uint8 group)
+    TaskScheduler _scheduler;
+    ObjectGuid _playerGuid;
+};
+
+// 51083 - Gilneas Funeral Camera. The player rides it, hidden, while it pans round the funeral: Genn
+// blesses Liam, Lorna and Crowley say farewell, and Genn swears to return. Then it puts them down by
+// Krennan. If the player leaves early, the funeral is simply gone.
+struct npc_gilneas_funeral_camera : public NullCreatureAI
+{
+    npc_gilneas_funeral_camera(Creature* creature) : NullCreatureAI(creature)
     {
-        _scheduler.Schedule(when, [this, group](TaskContext /*context*/)
+        me->SetDisableGravity(true);
+    }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        Player* player = summoner->ToPlayer();
+        if (!player)
+            return;
+
+        _playerGuid = player->GetGUID();
+        QuaternionData const rotation = QuaternionData::fromEulerAnglesZYX(FuneralCoffinPos.GetOrientation(), 0.0f, 0.0f);
+        for (uint32 entry : { GO_LIAMS_COFFIN, GO_LIAMS_COFFIN_LID })
+            if (GameObject* go = player->SummonGameObject(entry, FuneralCoffinPos, rotation, 0, true))
+                _coffinGuids.push_back(go->GetGUID());
+    }
+
+    void PassengerBoarded(Unit* passenger, int8 /*seatId*/, bool apply) override
+    {
+        if (passenger->GetGUID() != _playerGuid)
+            return;
+
+        if (!apply)
         {
-            Talk(group, ObjectAccessor::GetPlayer(*me, _playerGuid));
+            if (!_ending)
+                EndFuneral(false);
+            return;
+        }
+
+        if (_started)
+            return;
+
+        _started = true;
+        // Held until the pan starts, or the player could fly it about.
+        me->SetControlled(true, UNIT_STATE_ROOT);
+
+        _scheduler.Schedule(FuneralCastMs, [this](TaskContext /*context*/)
+        {
+            Player* player = ObjectAccessor::GetPlayer(*me, _playerGuid);
+            if (!player)
+                return;
+
+            for (FuneralPlace const& place : FuneralPlaces)
+            {
+                TempSummon* mourner = player->SummonCreature(place.Entry, place.Pos, TEMPSUMMON_TIMED_DESPAWN, FuneralDespawnBackstopMs);
+                if (!mourner)
+                    continue;
+
+                mourner->SetUInt32Value(UNIT_CREATED_BY_SPELL, place.SpellId);
+                _mournerGuids.push_back(mourner->GetGUID());
+                if (place.Entry == NPC_FUNERAL_CLONE)
+                    player->CastSpell(mourner, SPELL_FUNERAL_MIRROR_IMAGE, true);
+            }
+
+            me->SetControlled(false, UNIT_STATE_ROOT);
+
+            Movement::MoveSplineInit init(me);
+            // Launch overwrites the first point with the camera's own position.
+            init.Path().emplace_back(me->GetPositionX(), me->GetPositionY(), me->GetPositionZ());
+            for (Position const& node : FuneralCameraPath)
+                init.Path().emplace_back(node.GetPositionX(), node.GetPositionY(), node.GetPositionZ());
+            init.SetFly();
+            init.SetSmooth();
+            init.SetUncompressed();
+            init.SetVelocity(FuneralCameraSpeed);
+            init.Launch();
+            _panning = true;
+        });
+
+        ScheduleSay(FuneralGennBlessMs, NPC_KING_GENN_FUNERAL, SAY_GENN_FUNERAL_BLESS);
+        ScheduleSay(FuneralGennBelongsMs, NPC_KING_GENN_FUNERAL, SAY_GENN_FUNERAL_BELONGS);
+        ScheduleSay(FuneralLornaMs, NPC_LORNA_CROWLEY_FUNERAL, SAY_LORNA_FUNERAL);
+
+        _scheduler.Schedule(FuneralCrowleyStepMs, [this](TaskContext /*context*/)
+        {
+            if (Creature* crowley = GetMourner(NPC_LORD_CROWLEY_FUNERAL))
+            {
+                crowley->SetWalk(true);
+                crowley->GetMotionMaster()->MovePoint(0, FuneralCrowleyStepPos, false);
+            }
+        });
+
+        // The clone salutes with Crowley; Crowley's and Genn's last lines carry their own salutes.
+        ScheduleSay(FuneralCrowleyMs, NPC_LORD_CROWLEY_FUNERAL, SAY_CROWLEY_FUNERAL);
+        _scheduler.Schedule(FuneralCrowleyMs, [this](TaskContext /*context*/)
+        {
+            if (Creature* clone = GetMourner(NPC_FUNERAL_CLONE))
+                clone->HandleEmoteCommand(EMOTE_ONESHOT_SALUTE);
+        });
+
+        ScheduleSay(FuneralGennReturnMs, NPC_KING_GENN_FUNERAL, SAY_GENN_FUNERAL_RETURN);
+
+        _scheduler.Schedule(FuneralEndMs, [this](TaskContext /*context*/)
+        {
+            EndFuneral(true);
         });
     }
 
-    void ScheduleEmote(Milliseconds when, Emote emote)
+    void UpdateAI(uint32 diff) override
     {
-        _scheduler.Schedule(when, [this, emote](TaskContext /*context*/)
+        _scheduler.Update(diff);
+
+        if (!_panning || !me->movespline->Finalized())
+            return;
+
+        // Holds on Genn until the end.
+        _panning = false;
+        me->SetControlled(true, UNIT_STATE_ROOT);
+    }
+
+private:
+    void ScheduleSay(Milliseconds when, uint32 entry, uint8 group)
+    {
+        _scheduler.Schedule(when, [this, entry, group](TaskContext /*context*/)
         {
-            me->HandleEmoteCommand(emote);
+            if (Creature* speaker = GetMourner(entry))
+                speaker->AI()->Talk(group, ObjectAccessor::GetPlayer(*me, _playerGuid));
         });
+    }
+
+    Creature* GetMourner(uint32 entry) const
+    {
+        for (ObjectGuid const& guid : _mournerGuids)
+            if (guid.GetEntry() == entry)
+                return ObjectAccessor::GetCreature(*me, guid);
+        return nullptr;
+    }
+
+    void EndFuneral(bool sendHome)
+    {
+        _ending = true;
+        _panning = false;
+        _scheduler.CancelAll();
+
+        for (ObjectGuid const& guid : _mournerGuids)
+            if (Creature* mourner = ObjectAccessor::GetCreature(*me, guid))
+                mourner->DespawnOrUnsummon();
+
+        Player* player = ObjectAccessor::GetPlayer(*me, _playerGuid);
+        for (ObjectGuid const& guid : _coffinGuids)
+        {
+            if (GameObject* go = ObjectAccessor::GetGameObject(*me, guid))
+            {
+                if (player)
+                    player->RemoveGameObject(go, true);
+                else if (!go->GetOwnerGUID().IsEmpty()) // a player logging out has already deleted it
+                    go->Delete();
+            }
+        }
+
+        if (sendHome)
+        {
+            me->SetControlled(false, UNIT_STATE_ROOT);
+            DoCastSelf(SPELL_FUNERAL_EJECT_ALL, true);
+            if (player)
+                DoCast(player, SPELL_FUNERAL_EXIT, true);
+        }
+
+        me->DespawnOrUnsummon(Milliseconds(500));
     }
 
     TaskScheduler _scheduler;
     ObjectGuid _playerGuid;
+    std::vector<ObjectGuid> _mournerGuids;
+    std::vector<ObjectGuid> _coffinGuids;
+    bool _started = false;
+    bool _panning = false;
+    bool _ending = false;
+};
+
+// 94245 - Gilneas Funeral Custom Ride [INTERNAL]
+class spell_gilneas_funeral_custom_ride : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_funeral_custom_ride);
+
+    // Its second effect would leave the player's pet behind in another phase for good; the seat stows the pet anyway.
+    void DropPet(WorldObject*& target)
+    {
+        target = nullptr;
+    }
+
+    void Register() override
+    {
+        OnObjectTargetSelect += SpellObjectTargetSelectFn(spell_gilneas_funeral_custom_ride::DropPet, EFFECT_1, TARGET_UNIT_CASTER_PET);
+    }
 };
 
 // 72853 - Place Blessed Offerings
@@ -4798,15 +4953,18 @@ class spell_gilneas_place_blessed_offerings : public SpellScript
         if (status != QUEST_STATUS_INCOMPLETE && status != QUEST_STATUS_COMPLETE)
             return;
 
-        // One funeral at a time: offerings placed again while it plays add nothing.
-        std::list<Creature*> genns;
-        player->GetCreatureListWithEntryInGrid(genns, NPC_KING_GENN_FUNERAL, FuneralSceneRange);
-        for (Creature* genn : genns)
-            if (genn->IsSummon() && genn->ToTempSummon()->GetSummonerGUID() == player->GetGUID())
-                return;
+        // One funeral at a time: offerings placed again from the camera add nothing.
+        if (player->GetVehicle())
+            return;
 
-        for (FuneralPlace const& place : FuneralPlaces)
-            player->SummonCreature(place.Entry, place.Pos, TEMPSUMMON_TIMED_DESPAWN, FuneralDespawnBackstopMs);
+        player->CastSpell(player, SPELL_FUNERAL_FADE_TO_BLACK, true);
+
+        TempSummon* camera = player->SummonCreature(NPC_GILNEAS_FUNERAL_CAMERA, FuneralCameraPos, TEMPSUMMON_TIMED_DESPAWN, FuneralDespawnBackstopMs);
+        if (!camera)
+            return;
+
+        camera->SetUInt32Value(UNIT_CREATED_BY_SPELL, SPELL_SUMMON_FUNERAL_CAMERA);
+        player->CastSpell(camera, SPELL_FUNERAL_CUSTOM_RIDE, true);
     }
 
     void Register() override
@@ -6849,6 +7007,8 @@ void AddSC_gilneas_c4()
     RegisterCreatureAI(npc_gilneas_sewer_critter);
     RegisterSpellScript(spell_gilneas_swing_torch);
     RegisterCreatureAI(npc_gilneas_funeral_mourner);
+    RegisterCreatureAI(npc_gilneas_funeral_camera);
+    RegisterSpellScript(spell_gilneas_funeral_custom_ride);
     RegisterSpellScript(spell_gilneas_place_blessed_offerings);
     new condition_gilneas_endgame_boarding_open();
     RegisterCreatureAI(npc_gilneas_endgame_tobias);

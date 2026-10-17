@@ -1938,6 +1938,42 @@ struct npc_gilneas_taldoren_genn : public npc_gilneas_taldoren_reunion
     }
 };
 
+enum LearnTwoForms
+{
+    SPELL_FORCE_WORGEN_ALTERED_FORM     = 98274
+};
+
+// 72857 - Learn Two Forms
+// From the Last Stand turn-in the player is held in worgen form by Force Worgen Altered Form. Two
+// Forms frees them: they stay a worgen on Altered Form 97709, which Two Forms toggles, and the
+// forced form goes. Two Forms refuses to turn back while more than one altered form is on.
+class spell_gilneas_learn_two_forms : public SpellScript
+{
+    PrepareSpellScript(spell_gilneas_learn_two_forms);
+
+    bool Validate(SpellInfo const* /*spellInfo*/) override
+    {
+        return ValidateSpellInfo({ SPELL_ALTERED_FORM_RACIAL, SPELL_FORCE_WORGEN_ALTERED_FORM });
+    }
+
+    void HandleAfterHit()
+    {
+        Unit* target = GetHitUnit();
+        if (!target || !target->HasAura(SPELL_FORCE_WORGEN_ALTERED_FORM))
+            return;
+
+        // The altered form goes on first, or the player turns human for a moment.
+        if (!target->HasAura(SPELL_ALTERED_FORM_RACIAL))
+            target->CastSpell(target, SPELL_ALTERED_FORM_RACIAL, true);
+        target->RemoveAurasDueToSpell(SPELL_FORCE_WORGEN_ALTERED_FORM);
+    }
+
+    void Register() override
+    {
+        AfterHit += SpellHitFn(spell_gilneas_learn_two_forms::HandleAfterHit);
+    }
+};
+
 /*######
 ## Quest 24592 - Betrayal at Tempest's Reach: the watchmen and their mastiffs, phase 186
 ######*/
@@ -2408,6 +2444,7 @@ void AddSC_gilneas_c3()
     RegisterCreatureAI(npc_gilneas_taldoren_lorna);
     RegisterCreatureAI(npc_gilneas_taldoren_godfrey);
     RegisterCreatureAI(npc_gilneas_taldoren_genn);
+    RegisterSpellScript(spell_gilneas_learn_two_forms);
     RegisterCreatureAI(npc_gilneas_tempests_reach_watch);
     RegisterCreatureAI(npc_gilneas_tempests_reach_genn);
     RegisterCreatureAI(npc_gilneas_tempests_reach_godfrey);

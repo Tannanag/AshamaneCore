@@ -5391,7 +5391,13 @@ float const GunshipWalkSpeed                = 2.5f;
 float const LornaRouteSpeed                 = 6.4f;
 
 Position const LornaRopeSpot            = { 8.03f, 4.48f, 84.83f };
-Position const LornaBowPath[]           = { { 32.64f, 0.0f, 30.89f }, { 44.22f, -0.07f, 30.14f } };
+// The deck rope she always comes down; the way to the bow starts at its foot, round the deck's fittings.
+Position const LornaDeckRope            = { 8.26f, -12.91f, 34.65f };
+Position const LornaBowPath[]           = {
+    { 11.70f, -14.46f, 35.02f }, { 12.45f, -13.96f, 35.02f }, { 11.20f, -9.71f, 34.77f }, { 11.20f, -8.21f, 36.02f },
+    { 11.70f, -6.71f, 36.02f }, { 14.20f, -6.46f, 36.52f }, { 15.95f, -5.71f, 35.02f }, { 19.95f, -3.96f, 35.27f },
+    { 25.20f, -1.71f, 33.52f }, { 25.95f, -1.96f, 32.77f }, { 27.21f, -2.83f, 32.64f }, { 28.20f, -2.93f, 32.24f },
+    { 32.64f, 0.0f, 30.89f }, { 32.95f, 0.07f, 31.24f }, { 35.95f, 0.07f, 30.49f }, { 44.22f, -0.07f, 30.14f } };
 float const LornaBowFacing              = 0.078f;
 Milliseconds const LornaRunToBowMs(9700);
 Milliseconds const LornaSecondFinaleMs(6000);
@@ -5406,11 +5412,14 @@ struct EndgameRouteLeg
 
 // From the bow down through the ship to the furnace room.
 std::array<EndgameRouteLeg, 4> const LornaDownstairsRoute = { {
-    { { { 7.67f, 6.56f, 34.74f } }, 2500 },
-    { { { -0.81f, 18.73f, 34.41f }, { -11.79f, 22.81f, 32.01f }, { -30.10f, 20.40f, 20.99f }, { -37.98f, 16.07f, 16.22f },
-        { -43.98f, 11.69f, 13.17f } }, 4000 },
-    { { { -45.60f, 1.86f, 12.27f }, { -31.33f, 0.04f, 10.35f }, { -9.16f, -0.14f, 6.07f }, { 14.90f, 0.24f, 6.14f } }, 5000 },
-    { { { 27.92f, 0.23f, 9.78f }, { 51.53f, 0.04f, 10.64f } }, 0 }
+    { { { 35.70f, 3.83f, 30.53f }, { 27.20f, 4.33f, 32.28f }, { 19.95f, 4.83f, 35.28f }, { 12.20f, 5.08f, 34.78f },
+        { 7.67f, 6.56f, 34.74f } }, 2500 },
+    { { { 5.68f, 8.39f, 34.83f }, { 1.93f, 14.64f, 34.58f }, { -0.81f, 18.73f, 34.41f }, { -4.57f, 20.11f, 34.50f },
+        { -8.82f, 21.86f, 33.75f }, { -11.79f, 22.81f, 32.01f }, { -30.10f, 20.40f, 20.99f }, { -31.37f, 19.14f, 20.52f },
+        { -37.98f, 16.07f, 16.22f }, { -39.64f, 14.85f, 14.96f }, { -43.98f, 11.69f, 13.17f } }, 4000 },
+    { { { -45.60f, 1.86f, 12.27f }, { -31.33f, 0.04f, 10.35f }, { -21.39f, 0.16f, 8.49f }, { -16.14f, 0.16f, 6.74f },
+        { -9.16f, -0.14f, 6.07f }, { 14.90f, 0.24f, 6.14f } }, 5000 },
+    { { { 18.91f, 0.24f, 7.21f }, { 25.16f, 0.24f, 9.71f }, { 27.92f, 0.23f, 9.78f }, { 51.53f, 0.04f, 10.64f } }, 0 }
 } };
 Position const LornaFurnaceRoomPath[]   = { { 38.37f, 0.39f, 10.22f }, { 26.43f, 0.49f, 9.74f } };
 float const LornaFurnaceRoomFacing      = float(M_PI);
@@ -5469,6 +5478,13 @@ static bool IsOnGunshipRafters(Unit const* unit)
 }
 
 // A spline in the ship's own coordinates, from wherever the mover stands on it.
+// The landing spline is left to run out before the next move. Called as the rope lets go, so the whole
+// spline is still to run.
+static Milliseconds GunshipRopeExitLeft(Unit const* rider)
+{
+    return Milliseconds((rider->movespline->Finalized() ? 0 : rider->movespline->Duration()) + 200);
+}
+
 static void MoveOnGunship(Creature* mover, std::vector<Position> const& points, float speed, bool walk, float facing = -1.0f)
 {
     if (!mover->GetTransport() || mover->GetVehicle() || points.empty())
@@ -5560,6 +5576,12 @@ static Creature* SelectGunshipRope(Unit* caster, bool deck, bool starboard)
 
     if (!deck)
         return nearest;
+
+    // Lorna's way to the bow starts at the foot of her own rope.
+    if (caster->GetEntry() == NPC_LORNA_CROWLEY_GUNSHIP)
+        for (Creature* rope : freeRopes)
+            if (rope->m_movementInfo.transport.pos.GetExactDist(&LornaDeckRope) < 1.0f)
+                return rope;
 
     return freeRopes.empty() ? nullptr : Trinity::Containers::SelectRandomContainerElement(freeRopes);
 }
@@ -5773,6 +5795,11 @@ private:
     {
         _scheduler.CancelGroup(GROUP_ROPE_LANDING);
         _awaitingLanding = false;
+        _scheduler.Schedule(GunshipRopeExitLeft(me), [this](TaskContext /*context*/) { TakePost(); });
+    }
+
+    void TakePost()
+    {
         if (_route.empty())
         {
             _post = me->m_movementInfo.transport.pos;
@@ -6899,8 +6926,7 @@ struct go_gilneas_endgame_rope : public GameObjectAI
 };
 
 // 81421 Jump 1 / 81422 Jump 2: down a port / starboard rope to the deck. A creature set down by the
-// rope would fall from the vehicle's position to the sea below the ship (the exit looks for ground
-// under it), so its fall is stopped where the rope stands on the deck.
+// rope is left to the exit's own short fall to the deck where the rope stands.
 // The line (Rope 1/2, a 2 s channel) is not triggered here: seating the rider a tick later interrupts
 // every channel it has, so the rope cast it once the rider is aboard (npc_gilneas_endgame_rope).
 class spell_gilneas_endgame_rope_jump : public SpellScript
@@ -6926,9 +6952,13 @@ class spell_gilneas_endgame_rope_jump : public SpellScript
     }
 };
 
-// A player rides the rope with gravity off, as the seat does not do it: with gravity the client drops
-// out of the seat at once while the server holds them on the rope. Gravity comes back just before the
-// exit, or the exit would take them for flying and open a parachute.
+// Riders go down the rope with gravity off, as the seat does not do it: with gravity a player's client
+// drops out of the seat at once while the server holds them on the rope (creature templates skip the
+// per-tick movement flag update, or that would turn gravity back on). Gravity comes back just before the
+// exit, or the exit would take the rider for flying and open a parachute.
+// A creature is not given the core's exit spline: it names the ship, not the rope, so the client never
+// takes the model off the seat, and it runs on the spot there while the creature moves on. It is set
+// down onto the ship instead, where the rope stands.
 class spell_gilneas_endgame_rope_jump_aura : public AuraScript
 {
     PrepareAuraScript(spell_gilneas_endgame_rope_jump_aura);
@@ -6936,15 +6966,37 @@ class spell_gilneas_endgame_rope_jump_aura : public AuraScript
     void AfterApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
         if (Unit* caster = GetCaster())
-            if (Player* player = caster->ToPlayer())
-                player->SetDisableGravity(true);
+            caster->SetDisableGravity(true);
     }
 
     void BeforeRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
-        if (Unit* caster = GetCaster())
-            if (Player* player = caster->ToPlayer())
-                player->SetDisableGravity(false);
+        Unit* caster = GetCaster();
+        if (!caster)
+            return;
+
+        caster->SetDisableGravity(false);
+
+        Unit* rope = GetTarget();
+        if (caster->GetTypeId() != TYPEID_UNIT || caster->GetVehicleBase() != rope || !rope->GetTransport())
+            return;
+
+        // The default handler's work, without its exit spline; AfterRemove does not run once prevented.
+        PreventDefaultAction();
+        rope->GetVehicleKit()->RemovePendingEventsForPassenger(caster);
+        rope->GetVehicleKit()->RemovePassenger(caster);
+        caster->SetControlled(false, UNIT_STATE_ROOT);
+
+        Position const spot = caster->m_movementInfo.transport.pos;
+        Movement::MoveSplineInit init(caster);
+        init.DisableTransportPathTransformations();
+        init.MoveTo(spot.GetPositionX(), spot.GetPositionY(), spot.GetPositionZ(), false, true);
+        init.SetFacing(spot.GetOrientation());
+        init.SetTransportEnter();
+        init.Launch();
+
+        if (caster->IsAIEnabled)
+            caster->ToCreature()->AI()->DoAction(ACTION_ENDGAME_ROPE_LANDED);
     }
 
     void AfterRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
@@ -6959,9 +7011,6 @@ class spell_gilneas_endgame_rope_jump_aura : public AuraScript
                 caster->ToCreature()->AI()->DoAction(ACTION_ENDGAME_ROPE_MISSED);
             return;
         }
-
-        Movement::MoveSplineInit stop(caster);
-        stop.Stop();
 
         if (caster->IsAIEnabled)
             caster->ToCreature()->AI()->DoAction(ACTION_ENDGAME_ROPE_LANDED);

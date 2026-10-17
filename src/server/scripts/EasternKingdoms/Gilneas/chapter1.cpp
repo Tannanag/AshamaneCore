@@ -17,6 +17,7 @@
 
 #include "gilneas.h"
 #include "ScriptMgr.h"
+#include "CinematicMgr.h"
 #include "CombatAI.h"
 #include "MotionMaster.h"
 #include "MoveSpline.h"
@@ -37,7 +38,62 @@
 #include "Timer.h"
 #include "Vehicle.h"
 #include "WaypointManager.h"
+#include "World.h"
 #include <array>
+
+/*######
+## Prince Liam Greymane 34850 - the address to the guards of Merchant Square
+######*/
+
+// Liam speaks to his guards every 20.6 s, always in the same order: the Scourge line,
+// then "Stand ready", then the perimeter. A new worgen arrives beside him under the race
+// intro cinematic, so a line is held back -- the order and the clock run on -- while a
+// player within say range is watching a cinematic. The first line after a grid load waits
+// a full beat as well: that load is usually the new character's own login, and the
+// cinematic has been sent by then but only counts as watched once the client starts it.
+uint8 const liamAddressOrder[] = { 2, 0, 1 };
+uint32 const LiamAddressInterval = 20600;
+
+struct npc_prince_liam_greymane_merchant_square : public ScriptedAI
+{
+    npc_prince_liam_greymane_merchant_square(Creature* creature) : ScriptedAI(creature) { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (UpdateVictim())
+        {
+            DoMeleeAttackIfReady();
+            return;
+        }
+
+        if (_timer > diff)
+        {
+            _timer -= diff;
+            return;
+        }
+
+        _timer = LiamAddressInterval;
+        uint8 group = liamAddressOrder[_next];
+        _next = (_next + 1) % std::size(liamAddressOrder);
+
+        if (!IsAnyoneWatchingCinematic())
+            Talk(group);
+    }
+
+private:
+    bool IsAnyoneWatchingCinematic() const
+    {
+        std::list<Player*> players;
+        me->GetPlayerListInGrid(players, sWorld->getFloatConfig(CONFIG_LISTEN_RANGE_SAY));
+        for (Player* player : players)
+            if (player->GetCinematicMgr()->IsOnCinematic())
+                return true;
+        return false;
+    }
+
+    uint32 _timer = LiamAddressInterval;
+    uint8 _next = 0;
+};
 
 /*######
 ## Panicked Citizen 34851 - the runners of Merchant Square
@@ -3620,6 +3676,7 @@ public:
 
 void AddSC_gilneas_c1()
 {
+    RegisterCreatureAI(npc_prince_liam_greymane_merchant_square);
     RegisterCreatureAI(npc_panicked_citizen_runner);
     RegisterCreatureAI(npc_shadowy_figure);
     RegisterCreatureAI(npc_rampaging_worgen);

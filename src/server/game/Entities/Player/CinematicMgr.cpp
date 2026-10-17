@@ -35,6 +35,7 @@ CinematicMgr::CinematicMgr(Player* playerref)
     m_cinematicCamera = nullptr;
     m_remoteSightPosition = Position(0.0f, 0.0f, 0.0f);
     m_CinematicObject = nullptr;
+    m_isIntro = false;
 }
 
 CinematicMgr::~CinematicMgr()
@@ -67,11 +68,18 @@ void CinematicMgr::NextCinematicCamera()
                 return;
 
             player->GetMap()->LoadGrid(pos.GetPositionX(), pos.GetPositionY());
+            ReleaseCinematicObject();
             m_CinematicObject = player->SummonCreature(VISUAL_WAYPOINT, pos.m_positionX, pos.m_positionY, pos.m_positionZ, 0.0f, TEMPSUMMON_TIMED_DESPAWN, 5 * MINUTE * IN_MILLISECONDS);
             if (m_CinematicObject)
             {
                 m_CinematicObject->setActive(true);
-                player->SetViewpoint(m_CinematicObject, true);
+                // The camera is followed through the seer alone. Made the player's viewpoint
+                // (PLAYER_FARSIGHT), it puts up a loading screen on the client, which then
+                // loads the whole area round the camera at once and starts every animated
+                // doodad there on the same frame.
+                m_CinematicObject->AddPlayerToVision(player);
+                player->SetSeer(m_CinematicObject);
+                player->UpdateVisibilityForPlayer();
             }
 
             // Get cinematic length
@@ -89,14 +97,25 @@ void CinematicMgr::EndCinematic()
     m_cinematicCamera = nullptr;
     m_activeCinematic = nullptr;
     m_activeCinematicCameraIndex = -1;
+    m_isIntro = false;
     if (m_CinematicObject)
     {
-        if (WorldObject* vpObject = player->GetViewpoint())
-            if (vpObject == m_CinematicObject)
-                player->SetViewpoint(m_CinematicObject, false);
-
-        m_CinematicObject->AddObjectToRemoveList();
+        ReleaseCinematicObject();
+        if (player->IsInWorld())
+            player->UpdateVisibilityForPlayer();
     }
+}
+
+void CinematicMgr::ReleaseCinematicObject()
+{
+    if (!m_CinematicObject)
+        return;
+
+    if (player->m_seer == m_CinematicObject)
+        player->SetSeer(player);
+    m_CinematicObject->RemovePlayerFromVision(player);
+    m_CinematicObject->AddObjectToRemoveList();
+    m_CinematicObject = nullptr;
 }
 
 void CinematicMgr::UpdateCinematicLocation(uint32 /*diff*/)

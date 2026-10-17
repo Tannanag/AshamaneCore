@@ -21,6 +21,7 @@
 #include "CreatureTextMgr.h"
 #include "CellImpl.h"
 #include "ChatPackets.h"
+#include "CinematicMgr.h"
 #include "GridNotifiers.h"
 #include "Group.h"
 #include "World.h"
@@ -43,6 +44,10 @@ public:
 
     void operator()(Player const* player) const
     {
+        // the race or class intro plays without the NPCs around the player talking over it
+        if (player->GetCinematicMgr()->IsOnIntroCinematic())
+            return;
+
         LocaleConstant loc_idx = player->GetSession()->GetSessionDbLocaleIndex();
         WorldPackets::Chat::Chat* messageTemplate;
 

@@ -983,7 +983,7 @@ void WorldSession::HandlePlayerLogin(LoginQueryHolder const& holder)
             if (pCurrChar->getClass() == CLASS_DEMON_HUNTER)
                 pCurrChar->SendMovieStart(469);
             else if (cEntry->CinematicSequenceID)
-                pCurrChar->SendCinematicStart(cEntry->CinematicSequenceID);
+                pCurrChar->SendCinematicStart(cEntry->CinematicSequenceID, true);
             else if (ChrRacesEntry const* rEntry = sChrRacesStore.LookupEntry(pCurrChar->getRace()))
             {
                 if (pCurrChar->getRace() == RACE_NIGHTBORNE)
@@ -995,7 +995,7 @@ void WorldSession::HandlePlayerLogin(LoginQueryHolder const& holder)
                 else if (pCurrChar->getRace() == RACE_LIGHTFORGED_DRAENEI)
                     pCurrChar->GetSceneMgr().PlayScene(1902);
                 else if (rEntry->CinematicSequenceID)
-                    pCurrChar->SendCinematicStart(rEntry->CinematicSequenceID);
+                    pCurrChar->SendCinematicStart(rEntry->CinematicSequenceID, true);
             }
 
             // send new char string if not empty
@@ -2349,9 +2349,9 @@ void WorldSession::HandleOpeningCinematic(WorldPackets::Misc::OpeningCinematic& 
     if (ChrClassesEntry const* classEntry = sChrClassesStore.LookupEntry(_player->getClass()))
     {
         if (classEntry->CinematicSequenceID)
-            _player->SendCinematicStart(classEntry->CinematicSequenceID);
+            _player->SendCinematicStart(classEntry->CinematicSequenceID, true);
         else if (ChrRacesEntry const* raceEntry = sChrRacesStore.LookupEntry(_player->getRace()))
-            _player->SendCinematicStart(raceEntry->CinematicSequenceID);
+            _player->SendCinematicStart(raceEntry->CinematicSequenceID, true);
     }
 }
 

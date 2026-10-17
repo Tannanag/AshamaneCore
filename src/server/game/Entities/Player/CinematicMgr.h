@@ -36,16 +36,21 @@ public:
     ~CinematicMgr();
     // Cinematic camera data and remote sight functions
     bool IsOnCinematic() const { return (m_cinematicCamera != nullptr); }
-    void BeginCinematic(CinematicSequencesEntry const* cinematic)
+    // The race or class intro, from the moment it is sent until the client completes or skips it
+    bool IsOnIntroCinematic() const { return m_activeCinematic && m_isIntro; }
+    void BeginCinematic(CinematicSequencesEntry const* cinematic, bool intro)
     {
         m_activeCinematic = cinematic;
         m_activeCinematicCameraIndex = -1;
+        m_isIntro = intro;
     }
     void NextCinematicCamera();
     void EndCinematic();
     void UpdateCinematicLocation(uint32 diff);
 
 private:
+    void ReleaseCinematicObject();
+
     // Remote location information
     Player*     player;
 
@@ -58,6 +63,7 @@ protected:
     std::vector<FlyByCamera> const* m_cinematicCamera;
     Position    m_remoteSightPosition;
     TempSummon* m_CinematicObject;
+    bool        m_isIntro;
 };
 
 #endif // CinematicMgr_h__

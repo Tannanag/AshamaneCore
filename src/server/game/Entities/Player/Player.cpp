@@ -1926,6 +1926,9 @@ void Player::RemoveFromWorld()
     for (ItemMap::iterator iter = mMitems.begin(); iter != mMitems.end(); ++iter)
         iter->second->RemoveFromWorld();
 
+    // a cinematic camera follower holds the seer and shares its vision with us
+    _cinematicMgr->EndCinematic();
+
     if (m_uint32Values)
     {
         if (WorldObject* viewpoint = GetViewpoint())
@@ -6206,13 +6209,13 @@ void Player::SendDirectMessage(WorldPacket const* data) const
     m_session->SendPacket(data);
 }
 
-void Player::SendCinematicStart(uint32 CinematicSequenceId) const
+void Player::SendCinematicStart(uint32 CinematicSequenceId, bool intro /*= false*/) const
 {
     WorldPackets::Misc::TriggerCinematic packet;
     packet.CinematicID = CinematicSequenceId;
     SendDirectMessage(packet.Write());
     if (CinematicSequencesEntry const* sequence = sCinematicSequencesStore.LookupEntry(CinematicSequenceId))
-        _cinematicMgr->BeginCinematic(sequence);
+        _cinematicMgr->BeginCinematic(sequence, intro);
 }
 
 void Player::SendMovieStart(uint32 movieId)

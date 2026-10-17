@@ -20,6 +20,7 @@
 #define TRINITY_GRIDNOTIFIERS_H
 
 #include "AreaTrigger.h"
+#include "CinematicMgr.h"
 #include "Creature.h"
 #include "Corpse.h"
 #include "Conversation.h"
@@ -127,10 +128,12 @@ namespace Trinity
         float i_distSq;
         uint32 team;
         Player const* skipped_receiver;
-        MessageDistDeliverer(WorldObject const* src, WorldPacket const* msg, float dist, bool own_team_only = false, Player const* skipped = nullptr)
+        bool skip_intro_viewers;
+        MessageDistDeliverer(WorldObject const* src, WorldPacket const* msg, float dist, bool own_team_only = false, Player const* skipped = nullptr, bool skipIntroViewers = false)
             : i_source(src), i_message(msg), i_distSq(dist * dist)
             , team(0)
             , skipped_receiver(skipped)
+            , skip_intro_viewers(skipIntroViewers)
         {
             if (own_team_only)
                 if (Player const* player = src->ToPlayer())
@@ -149,6 +152,9 @@ namespace Trinity
                 return;
 
             if (!player->HaveAtClient(i_source))
+                return;
+
+            if (skip_intro_viewers && player->GetCinematicMgr()->IsOnIntroCinematic())
                 return;
 
             player->SendDirectMessage(i_message);
